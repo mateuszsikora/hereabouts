@@ -61,11 +61,9 @@ test "the headers of the page and the API" {
         // With `no-referrer` browsers send `Origin: null`, and the form of #12 would not work.
         assert answer.header("Referrer-Policy") == .None
         assert !std.text.ascii_lower_str(answer.text()?).contains("referrer")
-        let policy = answer.header("Content-Security-Policy") ?? ""
-        assert policy.contains("default-src 'none'")
-        assert policy.contains("frame-ancestors 'none'")
-        assert !policy.contains("unsafe")
-        assert !policy.contains("*")
+        // All of it: without one of the `'self'` the browser blocks the style, the script or its requests.
+        assert answer.header("Content-Security-Policy")
+            == .Some("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     }
 }
 
@@ -187,11 +185,15 @@ test "the list follows Docker, and so does the name" {
     }
 }
 
-test "a SERVER_NAME that is set wins over the name from Docker" {
+test "SERVER_NAME and DEFAULT_SCHEME win over the name from Docker and http" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let own = Shared.new_mutex(web.Own { services: .None, ..new_own() })
         defer own.release_mutex()
-        let settings = config.Config { url: "http://dash.example.lan", name: .Some("server-a") }
+        let settings = config.Config {
+            url: "http://dash.example.lan",
+            name: .Some("server-a"),
+            default_scheme: .Https,
+        }
         let replies = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
         replies.push(docker.ok("/info", r#"{"Name":"server-b"}"#))
         provide { std.sys.Stdio.Capture } {
@@ -208,7 +210,9 @@ test "a SERVER_NAME that is set wins over the name from Docker" {
                 }
             }?
         }
-        assert own.with_mutex { mut now => now.name.clone() } == "server-a"
+        let now = own.with_mutex { mut now => now.clone() }
+        assert now.name == "server-a"
+        assert [s.urls.clone() for s in now.services ?? []] == [["https://wiki.example.lan"]]
     }
 }
 
@@ -274,6 +278,16 @@ test "a container with VIRTUAL_HOST_MULTIPORTS gives one warning" {
             == "wiki is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet\nservices found: 0\n"
                 .concat("cannot read Docker: status 500 for $LIST\nDocker answers, services found: 0\n")
     }
+}
+
+test "until Docker answers, the name is SERVER_NAME or the host of our address" {
+    let settings = config.Config { url: "http://dash.example.lan:8080" }
+    let own = own_at_start(settings)
+    assert own.name == "dash.example.lan"
+    assert own.url == "http://dash.example.lan:8080"
+    // Nobody knows the services yet, which is not the same as none (spec §7.4).
+    assert own.services.is_none()
+    assert own_at_start(config.Config { name: .Some("server-a"), ..settings }).name == "server-a"
 }
 
 /// The configuration from these variables, and the log.

@@ -164,14 +164,17 @@ fn read_config() -> Option<config.Config> needs { std.sys.Env, std.sys.Stdio } {
     }
 }
 
+/// What is known before the first reading: without a `SERVER_NAME`, the host of our address stands in
+/// for the name (spec §8.1).
+fn own_at_start(settings: config.Config) -> web.Own {
+    web.Own { name: settings.name.clone() ?? address.host(settings.url), url: settings.url.clone() }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         log("hereabouts $VERSION")
         let .Some(settings) = read_config() else { return 1 }
-        let own = Shared.new_mutex(web.Own {
-            name: settings.name.clone() ?? address.host(settings.url),
-            url: settings.url.clone(),
-        })
+        let own = Shared.new_mutex(own_at_start(settings))
         defer own.release_mutex()
         try {
             // Before the port opens, so that no signal finds the program without a handler.
