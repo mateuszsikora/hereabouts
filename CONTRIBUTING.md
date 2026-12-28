@@ -67,16 +67,22 @@ You need Git, Bash and Python 3, and for the program Blood (step 4).
 ## Running the program
 
 ```sh
-blood run
+VIRTUAL_HOST=dashboard.server-a.example.lan SERVER_NAME=server-a blood run
 ```
 
-It listens on port 8080. In a second terminal, this answers `200` with the body `ok`:
+Without `VIRTUAL_HOST` or `SERVER_URL` it stops and says what to set (spec §8.1). Open <http://localhost:8080/>: the page shows the containers of the Docker on this machine that have a `VIRTUAL_HOST`. This makes one:
+
+```sh
+docker run --rm --detach --name example-gallery -e VIRTUAL_HOST=gallery.example.lan alpine sleep 3600
+```
+
+In a second terminal, this answers `200` with the body `ok`:
 
 ```sh
 curl -i localhost:8080/healthz
 ```
 
-Ctrl-C stops it.
+Ctrl-C stops the program, and `docker stop example-gallery` the container.
 
 ## Branches
 
@@ -107,6 +113,7 @@ Closes #4
 | Command | When |
 |---|---|
 | `blood check`, `blood lint`, `blood test` | after a change in the program |
+| `node --test web/script_tests.mjs` | after a change in `web/`; it needs Node 20 or newer and no packages, and CI runs it too |
 | `python3 scripts/check-refs.py` | always; it reads files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/` or `.githooks/` |
 | `scripts/check-private.sh` | before a commit |

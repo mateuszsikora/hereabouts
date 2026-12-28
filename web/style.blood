@@ -1,0 +1,145 @@
+namespace hereabouts.web
+
+/// The style of the page. The colour and shape of a mark only repeat the state, which is always
+/// there as text.
+const STYLE: str = r##":root {
+  color-scheme: light dark;
+  --paper: #ffffff;
+  --ink: #1c1f23;
+  --quiet: #59616b;
+  --line: #d9dde2;
+  --link: #0b57b0;
+  --good: #1a7f37;
+  --busy: #9a6700;
+  --bad: #c62828;
+  --notice: #fff4d6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #15181c;
+    --ink: #e6e9ed;
+    --quiet: #a0a8b2;
+    --line: #333940;
+    --link: #7ab7ff;
+    --good: #4cc36a;
+    --busy: #e0a93b;
+    --bad: #ff7b72;
+    --notice: #3a2f12;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  margin: 0 0 1rem;
+  color: var(--quiet);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+h2 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+h2 span {
+  color: var(--quiet);
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+a {
+  color: var(--link);
+}
+
+a:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+#outdated,
+#warnings {
+  margin: 0;
+}
+
+#outdated:not(:empty),
+#warnings p {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid var(--busy);
+  background: var(--notice);
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: grid;
+  grid-template-columns: 0.75rem minmax(0, 14rem) 5.5rem minmax(0, 1fr);
+  column-gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+li::before {
+  content: "";
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-top: 0.375rem;
+  border: 2px solid var(--mark, var(--quiet));
+  border-radius: 50%;
+  background: var(--mark, transparent);
+}
+
+[data-state="healthy"],
+[data-state="running"] {
+  --mark: var(--good);
+}
+
+[data-state="starting"] {
+  --mark: var(--busy);
+}
+
+[data-state="unhealthy"] {
+  --mark: var(--bad);
+}
+
+.name {
+  font-weight: 600;
+}
+
+.state {
+  color: var(--quiet);
+}
+
+.addresses > * {
+  display: block;
+  width: fit-content;
+}
+
+@media (max-width: 40rem) {
+  li {
+    grid-template-columns: 0.75rem minmax(0, 1fr) auto;
+  }
+
+  .addresses {
+    grid-column: 2 / -1;
+  }
+}
+"##

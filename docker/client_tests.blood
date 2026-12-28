@@ -126,6 +126,22 @@ test "answers that cannot be used" {
     }
 }
 
+fn host_name(bytes: str) -> str needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    with_docker([raw("/info", bytes)]) { socket =>
+        read_host_name(socket, Limits {}) catch { e => e.text() }
+    }?
+}
+
+test "the host name of the machine" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert host_name("HTTP/1.0 200 OK\r\n\r\n{\"ID\":\"x\",\"Containers\":3,\"Name\":\"server-a\"}")? == "server-a"
+        assert host_name("HTTP/1.0 403 Forbidden\r\n\r\n")? == "status 403 for /info"
+        for body in ["{}", "{\"Name\":\" \"}", "<html>"] {
+            assert host_name("HTTP/1.0 200 OK\r\n\r\n$body")? == "the answer to /info is not what Docker sends"
+        }
+    }
+}
+
 test "a Docker that never answers" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = socket_dir()?

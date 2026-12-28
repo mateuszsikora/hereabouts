@@ -1,0 +1,26 @@
+/// The answers of the page's routes, with their headers (spec §7.3).
+namespace hereabouts.web
+
+/// Only our own files, and nobody may put the page in a frame. The form of #12 is ours too.
+const POLICY: str = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+fn page_response(shown: Servers) -> http.Response { protected(http.Response.html(200, page(shown))) }
+
+fn servers_response(shown: Servers) -> http.Response { protected(http.Response.json(200, shown)) }
+
+fn style_response() -> http.Response {
+    protected(http.Response.text(200, STYLE.clone()).with_content_type("text/css; charset=utf-8"))
+}
+
+fn script_response() -> http.Response {
+    protected(http.Response.text(200, SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8"))
+}
+
+/// Never add `Referrer-Policy: no-referrer`: browsers then send `Origin: null` with a form, and
+/// adding a server would stop working (spec §7.3).
+priv fn protected(move response: http.Response) -> http.Response {
+    response
+        .with_header("Content-Security-Policy", POLICY)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cache-Control", "no-store")
+}

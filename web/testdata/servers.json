@@ -1,0 +1,36 @@
+{
+  "servers": [
+    {
+      "name": "server-a",
+      "url": "http://dashboard.server-a.example.lan",
+      "self": true,
+      "status": "available",
+      "last_seen_seconds": 0,
+      "truncated": false,
+      "services": [
+        { "name": "gallery", "urls": ["http://gallery.example.lan", "https://photos.example.lan/albums"], "state": "healthy" },
+        { "name": "wiki", "urls": [], "patterns": ["*.example.lan", "~^wiki\\."], "state": "stopped" },
+        { "name": "<script>alert(1)</script>", "urls": ["http://gallery.example.lan/\"onmouseover=\"alert(1)", "http://gallery.example.lan/'><img src=x>&amp;"], "patterns": ["<b>\"&"], "state": "\"><i>" },
+        { "name": "links that are none", "urls": ["javascript:alert(1)", "JavaScript:alert(1)//http://", "data:text/html,x", " http://gallery.example.lan", "//gallery.example.lan", ""], "state": "running" }
+      ]
+    },
+    {
+      "name": "<img src=x onerror=alert(1)>",
+      "url": "javascript:alert(1)",
+      "self": false,
+      "status": "available",
+      "last_seen_seconds": 0,
+      "truncated": false,
+      "services": []
+    },
+    {
+      "name": "server-c",
+      "url": "http://dashboard.server-c.example.lan",
+      "self": false,
+      "status": "available",
+      "last_seen_seconds": 0,
+      "truncated": false
+    }
+  ],
+  "warnings": ["Docker does not answer.", "<script>alert(1)</script> & \"more\""]
+}

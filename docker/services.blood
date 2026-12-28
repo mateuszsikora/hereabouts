@@ -97,13 +97,14 @@ priv fn addresses_of(container: Container, default_scheme: Scheme) -> Addresses 
     Addresses { urls, patterns }
 }
 
-priv fn names_in(list: str) -> Vec<str> {
+/// The names in a variable such as `VIRTUAL_HOST`: separated by commas, without empty ones.
+fn names_in(list: str) -> Vec<str> {
     [name.trim() for name in list.split(",") if !name.trim().is_empty()]
 }
 
 /// Wildcards, regular expressions and names with a port or a space are not host names. `_` is
 /// allowed inside, because browsers open such names and Compose makes them.
-priv fn is_host_name(name: str) -> bool {
+fn is_host_name(name: str) -> bool {
     let bytes = std.bytes.of_str(name)
     let .Some(first) = bytes.get_view(0) else { return false }
     is_letter_or_digit(first)
