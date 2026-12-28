@@ -56,9 +56,12 @@ fn host(canonical: str) -> str {
 
 /// The colons inside the brackets of an IPv6 address do not start a port.
 priv fn split_port(authority: str) -> (str, Option<str>) {
-    let from = authority.find("]") ?? 0
-    match try authority.find_from(":", from) {
-        .Ok(at) => (authority[..at].clone(), .Some(authority[at + 1..].clone())),
+    let (brackets, rest) = match try authority.split_once("]") {
+        .Ok(parts) => ("${parts.before}]", parts.after.clone()),
+        .Err(_) => ("", authority.clone()),
+    }
+    match try rest.split_once(":") {
+        .Ok(parts) => ("$brackets${parts.before}", .Some(parts.after.clone())),
         .Err(_) => (authority.clone(), .None),
     }
 }

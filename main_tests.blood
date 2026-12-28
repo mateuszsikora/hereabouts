@@ -111,6 +111,19 @@ test "the log says how many services there are" {
     }
 }
 
+test "a later reading replaces the list" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let running = docker.inspected(r#"["VIRTUAL_HOST=wiki.example.lan"]"#, "{}")
+        let list = docker.ok(LIST, r#"[{"Id":"a1"}]"#)
+        let before: Vec<docker.Reply> = [list.clone(), docker.ok("/containers/a1/json", running)]
+        let after: Vec<docker.Reply> = [list, docker.ok("/containers/a1/json", running.replace("\"running\"", "\"exited\""))]
+        let first = watch([before.clone()])?.own.services ?? []
+        assert [s.state.clone() for s in first] == ["running"]
+        let second = watch([before, after])?.own.services ?? []
+        assert [s.state.clone() for s in second] == ["stopped"]
+    }
+}
+
 test "Docker fails after a first good read" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let good = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
@@ -171,6 +184,31 @@ test "the list follows Docker, and so does the name" {
                 assert own.with_mutex { mut now => (now.services ?? []).len() } == 1
             }
         }
+    }
+}
+
+test "a SERVER_NAME that is set wins over the name from Docker" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let own = Shared.new_mutex(web.Own { services: .None, ..new_own() })
+        defer own.release_mutex()
+        let settings = config.Config { url: "http://dash.example.lan", name: .Some("server-a") }
+        let replies = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
+        replies.push(docker.ok("/info", r#"{"Name":"server-b"}"#))
+        provide { std.sys.Stdio.Capture } {
+            docker.with_docker(replies) { socket =>
+                scope {
+                    let following = fork { follow_docker(socket, docker.Limits {}, 10, settings, own)? }
+                    defer following.cancel()
+                    // The name would come after the first list and before the second one.
+                    for _ in 0..2 {
+                        assert eventually(own) { now => now.services.is_some() }?
+                        own.with_mutex { mut now => { now.services = .None } }
+                    }
+                    assert eventually(own) { now => now.services.is_some() }?
+                }
+            }?
+        }
+        assert own.with_mutex { mut now => now.name.clone() } == "server-a"
     }
 }
 

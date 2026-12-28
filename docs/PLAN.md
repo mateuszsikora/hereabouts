@@ -52,12 +52,12 @@ The files of #3, #4 and #5 exist, the rest is planned. A directory is created by
 |---|---|---|
 | `package.blood`, `package.lock` | package and pinned toolchain | #3 |
 | `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, reads Docker every 10 seconds and logs what changed; later also the other tasks and the subcommands | #3 |
-| `main_tests.blood` | tests of the routes, without a socket, of reading Docker again and again, and of the log. Every module has its tests next to it, in `<module>_tests.blood` | #3 |
+| `main_tests.blood` | tests of the routes, without a socket, of reading Docker again and again, and of the log. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
 | `config.blood` | checks the environment variables that `main` read, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 |
 | `docker/` | `client` talks to the socket, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
 | `docker/events`, `docker/settle` | event stream; current and settled list | #7 |
-| `web/` | `servers` is the data behind the page and `GET /api/v1/servers`, `page` its HTML, `style` and `script` the two files it loads, `responses` the headers; `script_tests.mjs` tests the script, and `testdata/` has the HTML that `page` and `script` must both build; later also `POST /peers` | #5, #12 |
+| `web/` | `servers` is the data behind the page and `GET /api/v1/servers`, `page` its HTML, `style` and `script` the two files it loads, `responses` the headers; `page_tests` covers `servers` and `page`, `script_tests.mjs` the script, `main_tests` the headers and the style; `testdata/` has the HTML that `page` and `script` must both build; later also `POST /peers` | #5, #12 |
 | `store/` | the file on disk | #8 |
 | `control/` | Unix socket and the client side of the subcommands | #8, #10 |
 | `exchange/entry`, `exchange/registry` | decoding, merging, availability | #9 |

@@ -4,7 +4,7 @@ This file is the source of truth for branches, commits, pull requests, labels an
 
 ## Setup
 
-You need Git, Bash and Python 3, and for the program Blood (step 4).
+You need Git, Bash and Python 3, for the program Blood (step 4), and for the tests of the page's script Node 20 or newer, without packages.
 
 1. **Switch the hook on**, once per clone:
 
@@ -113,7 +113,7 @@ Closes #4
 | Command | When |
 |---|---|
 | `blood check`, `blood lint`, `blood test` | after a change in the program |
-| `node --test web/script_tests.mjs` | after a change in `web/`; it needs Node 20 or newer and no packages, and CI runs it too |
+| `node --test web/script_tests.mjs` | after a change in `web/` |
 | `python3 scripts/check-refs.py` | always; it reads files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/` or `.githooks/` |
 | `scripts/check-private.sh` | before a commit |

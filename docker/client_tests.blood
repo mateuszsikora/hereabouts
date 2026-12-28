@@ -10,10 +10,13 @@ fn ok(path: str, body: str) -> Reply {
 fn raw(path: str, bytes: str) -> Reply { Reply { path: path.clone(), bytes: bytes.clone() } }
 
 /// Answers requests until it is cancelled. A path without a reply gets a `404`, like in Docker.
+///
+/// The loop looks for the cancel itself. `accept` notices one only after waiting for 20 ms, so a
+/// client that comes back sooner, such as `follow_docker` in a test, would keep it going for ever.
 fn serve_replies(listener: std.os.Fd, replies: Vec<Reply>)
     needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError }
 {
-    while true {
+    while !std.tasks.scope_cancelled() {
         let fd = std.sys.Unix.accept(listener)?
         defer std.sys.Net.close(move fd) ?? ()
         let request = std.bytes.Bytes.new()
