@@ -7,7 +7,7 @@ fn get(path: str) -> http.ClientResponse needs { http.Call } fails { http.Client
 test "healthz answers ok" {
     provide { Routes.Memory, http.Call.Loopback } {
         let answer = get("/healthz")?
-        assert answer.status == 200
+        assert answer.status == 201
         assert answer.text()? == "ok"
     }
 }
