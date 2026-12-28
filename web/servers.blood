@@ -7,9 +7,9 @@ namespace hereabouts.web
 struct Own {
     name: str,
     url: str,
-    /// The last list. `.None` until Docker answers for the first time.
-    services: Option<Vec<hereabouts.docker.Service>> = .None,
-    /// Docker did not answer the last time.
+    /// The current list, for our own page, and the settled one, for other servers.
+    lists: hereabouts.docker.Lists = hereabouts.docker.Lists {},
+    /// Nobody answers for the current list now, so it may be out of date.
     docker_away: bool = false,
 }
 
@@ -39,13 +39,13 @@ const OLD_LIST: str = "Docker does not answer. The list of this server may be ou
 
 fn servers(own: Own) -> Servers {
     let warnings: Vec<str> = []
-    if own.services.is_none() {
+    if own.lists.current.is_none() {
         warnings.push(NO_LIST.clone())
     } else if own.docker_away {
         warnings.push(OLD_LIST.clone())
     }
     Servers {
-        servers: [Server { name: own.name.clone(), url: own.url.clone(), is_self: true, services: own.services.clone() }],
+        servers: [Server { name: own.name.clone(), url: own.url.clone(), is_self: true, services: own.lists.current.clone() }],
         warnings,
     }
 }

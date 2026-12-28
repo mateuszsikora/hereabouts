@@ -3,7 +3,12 @@ namespace hereabouts
 const LIST: str = "/containers/json?all=1"
 
 fn new_own() -> web.Own {
-    web.Own { name: "server-a", url: "http://dashboard.server-a.example.lan", services: .Some([]) }
+    web.Own { name: "server-a", url: "http://dashboard.server-a.example.lan", lists: docker.Lists { current: .Some([]) } }
+}
+
+/// Before Docker has answered.
+fn own_without_list() -> web.Own {
+    web.Own { name: "dash.example.lan", lists: docker.Lists {}, ..new_own() }
 }
 
 fn send(own: web.Own, request: http.ClientRequest) -> http.ClientResponse fails { http.ClientError } {
@@ -78,16 +83,19 @@ struct Watched { own: web.Own, log: str }
 
 /// One reading for each of these Dockers, one after the other.
 fn watch(dockers: Vec<Vec<docker.Reply>>) -> Watched
-    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks }
-    fails { std.sys.IoError, std.Malformed, std.tasks.Cancelled }
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed }
 {
-    let own = Shared.new_mutex(web.Own { services: .None, ..new_own() })
+    let own = Shared.new_mutex(own_without_list())
     defer own.release_mutex()
     provide { std.sys.Stdio.Capture } {
         let logged = Logged {}
         for replies in dockers {
             docker.with_docker(replies) { socket =>
-                read_services(socket, docker.Limits {}, .Http, own, mut logged)?
+                try {
+                    let count = read_services(socket, docker.Limits {}, .Http, own, mut logged)?
+                    docker_answers(own, mut logged, count)
+                } catch { e => docker_is_away(own, mut logged, e) }
             }?
         }
         Watched { own: own.with_mutex { mut now => now.clone() }, log: std.sys.Stdio.Capture.stderr_text()? }
@@ -105,7 +113,7 @@ test "the log says how many services there are" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let seen = watch([docker.recorded()?])?
         assert seen.log == "services found: 2\n"
-        assert (seen.own.services ?? []).len() == 2
+        assert (seen.own.lists.current ?? []).len() == 2
     }
 }
 
@@ -115,9 +123,9 @@ test "a later reading replaces the list" {
         let list = docker.ok(LIST, r#"[{"Id":"a1"}]"#)
         let before: Vec<docker.Reply> = [list.clone(), docker.ok("/containers/a1/json", running)]
         let after: Vec<docker.Reply> = [list, docker.ok("/containers/a1/json", running.replace("\"running\"", "\"exited\""))]
-        let first = watch([before.clone()])?.own.services ?? []
+        let first = watch([before.clone()])?.own.lists.current ?? []
         assert [s.state.clone() for s in first] == ["running"]
-        let second = watch([before, after])?.own.services ?? []
+        let second = watch([before, after])?.own.lists.current ?? []
         assert [s.state.clone() for s in second] == ["stopped"]
     }
 }
@@ -150,69 +158,7 @@ test "Docker fails from the start" {
         let later = watch([broken(), [docker.ok(LIST, "[]")]])?
         assert later.log.ends_with("\nDocker answers, services found: 0\n")
         assert web.servers(later.own).warnings.is_empty()
-        assert later.own.services == .Some([])
-    }
-}
-
-test "the list follows Docker, and so does the name" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let own = Shared.new_mutex(web.Own { name: "dash.example.lan", services: .None, ..new_own() })
-        defer own.release_mutex()
-        let settings = config.Config { url: "http://dash.example.lan" }
-        let dir = docker.socket_dir()?
-        defer dir.close_quiet()
-        let socket = dir.join("docker.sock")?
-        let limits = docker.Limits {}
-        provide { std.sys.Stdio.Capture } {
-            scope {
-                let following = fork { follow_docker(socket, limits, 10, settings, own)? }
-                defer following.cancel()
-                assert eventually(own) { now => now.docker_away }?
-                assert own.with_mutex { mut now => now.name.clone() } == "dash.example.lan"
-
-                let listener = std.sys.Unix.listen(socket, 8)?
-                defer std.sys.Net.close(move listener) ?? ()
-                let replies = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
-                replies.push(docker.ok("/info", r#"{"ID":"x","Containers":1,"Name":"server-a"}"#))
-                scope {
-                    let serving = fork { docker.serve_replies(listener, replies) ?? () }
-                    defer serving.cancel()
-                    assert eventually(own) { now => !now.docker_away && now.name == "server-a" }?
-                }
-                assert own.with_mutex { mut now => (now.services ?? []).len() } == 1
-            }
-        }
-    }
-}
-
-test "SERVER_NAME and DEFAULT_SCHEME win over the name from Docker and http" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let own = Shared.new_mutex(web.Own { services: .None, ..new_own() })
-        defer own.release_mutex()
-        let settings = config.Config {
-            url: "http://dash.example.lan",
-            name: .Some("server-a"),
-            default_scheme: .Https,
-        }
-        let replies = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
-        replies.push(docker.ok("/info", r#"{"Name":"server-b"}"#))
-        provide { std.sys.Stdio.Capture } {
-            docker.with_docker(replies) { socket =>
-                scope {
-                    let following = fork { follow_docker(socket, docker.Limits {}, 10, settings, own)? }
-                    defer following.cancel()
-                    // The name would come after the first list and before the second one.
-                    for _ in 0..2 {
-                        assert eventually(own) { now => now.services.is_some() }?
-                        own.with_mutex { mut now => { now.services = .None } }
-                    }
-                    assert eventually(own) { now => now.services.is_some() }?
-                }
-            }?
-        }
-        let now = own.with_mutex { mut now => now.clone() }
-        assert now.name == "server-a"
-        assert [s.urls.clone() for s in now.services ?? []] == [["https://wiki.example.lan"]]
+        assert later.own.lists.current == .Some([])
     }
 }
 
@@ -226,6 +172,280 @@ fn eventually(own: view Shared<Mutex<web.Own>>, is_so: web.Own -> bool) -> bool
         std.tasks.sleep(std.time.millis(10))?
     }
     false
+}
+
+/// Following Docker without the long waits. The regular reading does not come unless a test asks for it.
+const FAST: docker.Pace = docker.Pace { gather_ms: 10, first_pause_ms: 5, longest_pause_ms: 20 }
+
+/// Runs `body` while the program follows a Docker that has this container, and returns the log.
+@inline
+fn while_following(
+    replies: Vec<docker.Reply>,
+    pace: docker.Pace,
+    settings: config.Config,
+    body: |view Shared<Mutex<web.Own>>, view Shared<Mutex<docker.Stage>>| -> () fails E,
+) -> str
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed, E }
+{
+    let own = Shared.new_mutex(own_without_list())
+    defer own.release_mutex()
+    let stage = Shared.new_mutex(docker.Stage { replies: replies.clone() })
+    defer stage.release_mutex()
+    let dir = docker.socket_dir()?
+    defer dir.close_quiet()
+    let socket = dir.join("docker.sock")?
+    let listener = std.sys.Unix.listen(socket, 8)?
+    defer std.sys.Net.close(move listener) ?? ()
+    let limits = docker.Limits { time_ms: 1000 }
+    provide { std.sys.Stdio.Capture } {
+        scope {
+            let playing = fork { docker.play(listener, stage) ?? () }
+            defer playing.cancel()
+            let following = fork { follow_docker(socket, limits, pace, settings, own)? }
+            defer following.cancel()
+            let settling = fork { settle_lists(own, 5)? }
+            defer settling.cancel()
+            body(own, stage)?
+        }
+        std.sys.Stdio.Capture.stderr_text()?
+    }
+}
+
+fn wiki(status: str) -> Vec<docker.Reply> {
+    let running = docker.inspected(r#"["VIRTUAL_HOST=wiki.example.lan"]"#, "{}")
+    [
+        docker.ok(LIST, r#"[{"Id":"a1"}]"#),
+        docker.ok("/containers/a1/json", running.replace("\"running\"", "\"$status\"")),
+        docker.ok("/info", r#"{"Name":"server-a"}"#),
+    ]
+}
+
+/// With a name, so that Docker is not asked for one after the first list.
+const SETTINGS: config.Config = config.Config { url: "http://dash.example.lan", name: .Some("server-a") }
+
+fn state_of(list: Option<Vec<docker.Service>>) -> str {
+    std.text.join([service.state.clone() for service in list ?? []], " ")
+}
+
+/// How often Docker was asked for this.
+fn times_asked(stage: view Shared<Mutex<docker.Stage>>, path: str) -> u64 {
+    stage.with_mutex { mut stage => [true for asked in stage.asked if asked == path].len() }
+}
+
+/// Whether Docker is asked this often within 5 seconds.
+fn eventually_asked(stage: view Shared<Mutex<docker.Stage>>, path: str, times: u64) -> bool
+    needs { std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    for _ in 0..500 {
+        if times_asked(stage, path) >= times { return true }
+        std.tasks.sleep(std.time.millis(10))?
+    }
+    false
+}
+
+/// Lets Docker report another state, with or without an event.
+fn now_is(stage: view Shared<Mutex<docker.Stage>>, status: str, events: str) {
+    stage.with_mutex { mut stage => {
+        stage.replies = wiki(status)
+        stage.events.push(events)
+    } }
+}
+
+fn has_state(own: view Shared<Mutex<web.Own>>, state: str) -> bool
+    needs { std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    eventually(own) { now => !now.docker_away && state_of(now.lists.current) == state }?
+}
+
+test "an event changes the list, and Docker tells the name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let nameless = config.Config { name: .None, ..SETTINGS }
+        let log = while_following(wiki("running"), FAST, nameless) { own, stage =>
+            assert has_state(own, "running")?
+            assert eventually(own) { now => now.name == "server-a" }?
+            // The stream comes before the list, so that no change falls between the two.
+            assert stage.with_mutex { mut stage => stage.asked.clone() }
+                == ["/events", LIST, "/containers/a1/json", "/info"]
+            now_is(stage, "exited", docker.event("die"))
+            assert has_state(own, "stopped")?
+            now_is(stage, "running", docker.event("start"))
+            assert has_state(own, "running")?
+            assert times_asked(stage, "/events") == 1
+            assert times_asked(stage, "/info") == 1
+        }?
+        assert log == "services found: 1\n"
+    }
+}
+
+test "many events are one reading" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let pace = docker.Pace { gather_ms: 100, ..FAST }
+        let _ = while_following(wiki("running"), pace, SETTINGS) { own, stage =>
+            assert has_state(own, "running")?
+            now_is(stage, "exited", docker.event("start").repeat(60))
+            assert has_state(own, "stopped")?
+            // What is left of the 60 would be read before this one.
+            now_is(stage, "running", docker.event("start"))
+            assert has_state(own, "running")?
+            // One each, and one more in case the 60 arrive in two parts.
+            assert times_asked(stage, LIST) <= 4
+        }?
+    }
+}
+
+test "the stream breaks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let log = while_following(wiki("running"), FAST, SETTINGS) { own, stage =>
+            assert has_state(own, "running")?
+            stage.with_mutex { mut stage => { stage.gone = true } }
+            assert eventually(own) { now => now.docker_away }?
+            // The last list stays, and that Docker is away is not a change.
+            let now = own.with_mutex { mut own => own.clone() }
+            assert state_of(now.lists.current) == "running"
+            assert now.lists.wait.is_none()
+            assert web.servers(now).warnings == [web.OLD_LIST]
+            // Several attempts, and a change that no event tells.
+            let before = times_asked(stage, "/events")
+            assert eventually_asked(stage, "/events", before + 3)?
+            now_is(stage, "exited", "")
+            stage.with_mutex { mut stage => { stage.gone = false } }
+            assert has_state(own, "stopped")?
+        }?
+        assert log == "services found: 1\ncannot read Docker: the stream of events ended\nDocker answers, services found: 1\n"
+    }
+}
+
+test "a stream that only ends is opened again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let log = while_following(wiki("running"), FAST, SETTINGS) { own, stage =>
+            assert has_state(own, "running")?
+            // Both at once: the change must be found by the reading after the break.
+            stage.with_mutex { mut stage => {
+                stage.replies = wiki("exited")
+                stage.hang_up = true
+            } }
+            assert has_state(own, "stopped")?
+            assert times_asked(stage, "/events") == 2
+        }?
+        assert log == "services found: 1\ncannot read Docker: the stream of events ended\nDocker answers, services found: 1\n"
+    }
+}
+
+test "the regular reading finds a lost event, and a Docker that is gone while the stream is silent" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let pace = docker.Pace { read_every_ms: 50, ..FAST }
+        let log = while_following(wiki("running"), pace, SETTINGS) { own, stage =>
+            assert has_state(own, "running")?
+            now_is(stage, "exited", "")
+            assert has_state(own, "stopped")?
+            assert times_asked(stage, "/events") == 1
+
+            stage.with_mutex { mut stage => { stage.replies = [docker.raw(LIST, "HTTP/1.0 500 Oops\r\n\r\n")] } }
+            assert eventually(own) { now => now.docker_away }?
+            now_is(stage, "running", "")
+            assert has_state(own, "running")?
+        }?
+        assert log == "services found: 1\ncannot read Docker: status 500 for $LIST\nDocker answers, services found: 1\n"
+    }
+}
+
+test "a stream that never answers is given up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let own = Shared.new_mutex(own_without_list())
+        defer own.release_mutex()
+        let dir = docker.socket_dir()?
+        defer dir.close_quiet()
+        let socket = dir.join("docker.sock")?
+        // It takes connections, but nobody reads them.
+        let listener = std.sys.Unix.listen(socket, 8)?
+        defer std.sys.Net.close(move listener) ?? ()
+        let progress = Progress {}
+        assert follow_once(socket, docker.Limits { time_ms: 50 }, FAST, .Http, own, mut progress)? == .TimedOut
+    }
+}
+
+/// A Docker behind something that refuses only the events.
+fn without_events(status: str) -> Vec<docker.Reply> {
+    let replies = wiki(status)
+    replies.push(docker.raw("/events", "HTTP/1.0 403 Forbidden\r\n\r\n"))
+    replies
+}
+
+test "events that are refused leave a list with a warning, and the name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let nameless = config.Config { name: .None, ..SETTINGS }
+        let log = while_following(without_events("running"), FAST, nameless) { own, stage =>
+            assert eventually(own) { now => now.docker_away && now.lists.current.is_some() }?
+            assert eventually_asked(stage, "/events", 4)?
+            assert own.with_mutex { mut own => own.name.clone() } == "server-a"
+            // Not with every attempt.
+            assert times_asked(stage, LIST) == 1
+            assert times_asked(stage, "/info") == 1
+        }?
+        assert log == "cannot read Docker: status 403 for /events\n"
+    }
+}
+
+test "a change that is found without events counts like any other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let pace = docker.Pace { read_every_ms: 20, ..FAST }
+        let _ = while_following(without_events("running"), pace, SETTINGS) { own, stage =>
+            assert eventually(own) { now => state_of(now.lists.settled) == "running" }?
+            stage.with_mutex { mut stage => { stage.replies = without_events("exited") } }
+            assert eventually(own) { now => state_of(now.lists.current) == "stopped" }?
+            assert own.with_mutex { mut own => own.docker_away && own.lists.wait.is_some() }
+        }?
+    }
+}
+
+test "other servers get a change only when it lasts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Clock.Test } {
+        let _ = while_following(wiki("running"), FAST, SETTINGS) { own, stage =>
+            assert eventually(own) { now => state_of(now.lists.settled) == "running" }?
+            now_is(stage, "exited", docker.event("die"))
+            assert has_state(own, "stopped")?
+            assert own.with_mutex { mut own => state_of(own.lists.settled) } == "running"
+
+            // The wait goes on without Docker (spec §2.8).
+            stage.with_mutex { mut stage => { stage.gone = true } }
+            assert eventually(own) { now => now.docker_away }?
+            std.sys.Clock.Test.advance(std.time.millis(30_000))
+            assert eventually(own) { now => state_of(now.lists.settled) == "stopped" }?
+            assert own.with_mutex { mut own => own.docker_away }
+        }?
+    } }
+}
+
+test "SERVER_NAME and DEFAULT_SCHEME win over the name from Docker and http" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let settings = config.Config { default_scheme: .Https, ..SETTINGS }
+        let _ = while_following(wiki("running"), FAST, settings) { own, stage =>
+            assert has_state(own, "running")?
+            // The name would come after the first list and before the second one.
+            now_is(stage, "exited", docker.event("die"))
+            assert has_state(own, "stopped")?
+            assert times_asked(stage, "/info") == 0
+            let now = own.with_mutex { mut own => own.clone() }
+            assert now.name == "dash.example.lan"
+            assert [s.urls.clone() for s in now.lists.current ?? []] == [["https://wiki.example.lan"]]
+        }?
+    }
+}
+
+test "a silent stream does not delay the end of the program" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let began = Shared.new_mutex(0u64)
+        defer began.release_mutex()
+        let log = while_following(wiki("running"), FAST, SETTINGS) { own, stage =>
+            assert has_state(own, "running")?
+            assert times_asked(stage, "/events") == 1
+            began.with_mutex { mut at => { at = std.sys.Clock.now() } }
+        }?
+        // Everything is cancelled by now, as after a signal.
+        assert std.sys.Clock.now() - began.with_mutex { mut at => at } < 2_000_000_000
+        assert log == "services found: 1\n"
+    }
 }
 
 test "a Docker that does not tell the name" {
@@ -286,7 +506,7 @@ test "until Docker answers, the name is SERVER_NAME or the host of our address" 
     assert own.name == "dash.example.lan"
     assert own.url == "http://dash.example.lan:8080"
     // Nobody knows the services yet, which is not the same as none (spec §7.4).
-    assert own.services.is_none()
+    assert own.lists.current.is_none()
     assert own_at_start(config.Config { name: .Some("server-a"), ..settings }).name == "server-a"
 }
 

@@ -1,0 +1,52 @@
+/// The current list and the settled one (spec §2.8). A normal deployment takes a service down and
+/// up within seconds, and only a change that lasts is for other servers. Without a clock of its own:
+/// every `now` is a parameter, in nanoseconds of the monotonic clock.
+namespace hereabouts.docker
+
+/// A wait ends this long after the last change,
+const QUIET_NS: u64 = 30_000_000_000
+
+/// but never later than this after the first one.
+const LONGEST_WAIT_NS: u64 = 120_000_000_000
+
+@derive(Eq, Show)
+struct Lists {
+    /// What Docker said last. `.None` until it answers for the first time. For our own page.
+    current: Option<Vec<Service>> = .None,
+    /// What other servers get, and the only list that they may get.
+    settled: Option<Vec<Service>> = .None,
+    wait: Option<Wait> = .None,
+}
+
+/// When the current list changed for the first and for the last time since the settled one.
+@derive(Copy, Eq, Show)
+struct Wait { first: u64, last: u64 }
+
+/// Takes the list that Docker reports now. The answer is whether the settled list changed.
+fn Lists.update(mut lists: Lists, new: Vec<Service>, now: u64) -> bool {
+    if lists.current.is_none() {
+        lists.current = .Some(new.clone())
+        lists.settled = .Some(new.clone())
+        return true
+    }
+    // A wait that ended before this change ends with the list from before it.
+    let settled = lists.tick(now)
+    if lists.current != .Some(new.clone()) {
+        lists.current = .Some(new.clone())
+        let first = if lists.wait is .Some(wait) { wait.first } else { now }
+        lists.wait = .Some(Wait { first, last: now })
+    }
+    settled
+}
+
+/// Ends the wait when it is over. The answer is whether the settled list changed: after a
+/// deployment that left everything as it was, it did not.
+fn Lists.tick(mut lists: Lists, now: u64) -> bool {
+    let .Some(wait) = lists.wait else { return false }
+    let quiet = now >= wait.last.saturating_add(QUIET_NS)
+    if !quiet && now < wait.first.saturating_add(LONGEST_WAIT_NS) { return false }
+    lists.wait = .None
+    if lists.settled == lists.current { return false }
+    lists.settled = lists.current.clone()
+    true
+}

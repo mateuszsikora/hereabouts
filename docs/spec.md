@@ -127,6 +127,8 @@ Environment variables that are not in the table of §2.1 never leave the functio
 - After a break it connects again, first after 1 second, then with growing pauses up to 30 seconds. After every reconnection it reads the whole list.
 - The log has one line when Docker goes away and one when it comes back, not one per attempt.
 - While Docker is away the last list stays, the page shows a warning (§7.2), and nothing counts as a change.
+- Docker is away from the moment when the events end or a reading fails, until the events are followed again and the list has been read.
+- Something in front of the socket may give the list but refuse the events. Then the list is read at the start and every 5 minutes. A change that is found this way counts like any other (§2.8), and the warning stays, because the list may be out of date.
 
 ### 2.8 Current list and settled list
 
@@ -140,6 +142,8 @@ A normal deployment takes a service down and up within seconds. Nobody else need
 - When the wait ends and the current list equals the settled one, nothing happened: nobody is told.
 - The first list after start is settled at once.
 - While waiting, others still get the last settled list.
+- A change that comes exactly when a wait ends, or later, does not belong to it: the list from before the change is settled, and a new wait starts.
+- A wait goes on while Docker is away. The change was seen before, so it is told when its time is over, and the 2 minutes hold in any case. What is different after Docker came back is a new change.
 
 ```
  0 s   container stopped        → wait

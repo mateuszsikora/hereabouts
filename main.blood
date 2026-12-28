@@ -11,8 +11,8 @@ const DRAIN_MS: u64 = 5000
 
 const DOCKER_SOCKET: str = "/var/run/docker.sock"
 
-/// How often Docker is read, until its events say when (#7).
-const READ_EVERY_MS: i64 = 10_000
+/// How often to look whether a change has lasted long enough for other servers (spec §2.8).
+const SETTLE_EVERY_MS: i64 = 1000
 
 const HEALTHZ: u32 = 0
 const PAGE: u32 = 1
@@ -62,50 +62,117 @@ struct Logged {
     no_name: bool = false,
 }
 
-/// Keeps the list up to date until it is cancelled.
+/// What has to be known from one stream of events to the next.
+struct Progress {
+    logged: Logged = Logged {},
+    needs_name: bool = true,
+    /// Attempts in a row that did not get as far as following the events and reading the list.
+    failed: u64 = 0,
+    /// When the whole list is read again without an event: at once in the beginning.
+    read_at: u64 = 0,
+}
+
+/// Keeps the current list up to date until it is cancelled (spec §2.7).
 fn follow_docker(
     socket: str,
     limits: docker.Limits,
-    every_ms: i64,
+    pace: docker.Pace,
     settings: config.Config,
     own: view Shared<Mutex<web.Own>>,
 )
-    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.tasks.Cancelled }
+    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+    fails { std.tasks.Cancelled }
 {
-    let logged = Logged {}
-    let needs_name = settings.name.is_none()
+    let progress = Progress { needs_name: settings.name.is_none() }
     while true {
-        read_services(socket, limits, settings.default_scheme, own, mut logged)?
-        if needs_name && !logged.away { needs_name = !read_name(socket, limits, own, mut logged)? }
-        std.tasks.sleep(std.time.millis(every_ms))?
+        let error = follow_once(socket, limits, pace, settings.default_scheme, own, mut progress)?
+        if error is .Cancelled { fail std.tasks.Cancelled {} }
+        docker_is_away(own, mut progress.logged, error)
+        std.tasks.sleep(std.time.millis(pace.pause_ms(progress.failed)))?
+        progress.failed += 1
     }
 }
 
-/// One reading. The program runs without Docker too: then the last list stays (spec §7.2).
+/// Follows one stream of events and reads the list whenever it says so. Returns why that ended.
+fn follow_once(
+    socket: str,
+    limits: docker.Limits,
+    pace: docker.Pace,
+    default_scheme: docker.Scheme,
+    own: view Shared<Mutex<web.Own>>,
+    mut progress: Progress,
+) -> docker.ReadError
+    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+    fails { std.tasks.Cancelled }
+{
+    let news = std.sync.Channel.unbounded<docker.StreamNews>()
+    defer std.sync.Channel.release(move news)
+    scope {
+        let stream = fork { docker.follow_events(socket, limits, news) }
+        defer stream.cancel()
+        // The stream first and then the list, so that no change is lost between the two.
+        let refused = match next_news(news, limits.time_ms)? {
+            .Some(.Ended { error }) => Option.Some(error),
+            .Some(_) => Option.None<docker.ReadError>,
+            .None => Option.Some(docker.ReadError.TimedOut),
+        }
+        if refused is .Some(error) {
+            // Something in front of the socket may refuse the events and still give the list. Then
+            // the list is read without them, and the warning stays, because it is often out of date.
+            if std.sys.Clock.now() >= progress.read_at {
+                if (try read_services(socket, limits, default_scheme, own, mut progress.logged)) is .Ok(_) {
+                    progress.read_at = std.sys.Clock.now() + std.time.millis(pace.read_every_ms).ns.to_u64()
+                    if progress.needs_name {
+                        progress.needs_name = !read_name(socket, limits, own, mut progress.logged)?
+                    }
+                }
+            }
+            return error
+        }
+        loop {
+            // Also after connecting, because Docker may answer a moment before it begins to watch.
+            std.tasks.sleep(std.time.millis(pace.gather_ms))?
+            while news.try_recv() is .Ok(one) {
+                if one is .Ended { error } { return error }
+            }
+            let count = read_services(socket, limits, default_scheme, own, mut progress.logged) catch { e => return e }
+            progress.read_at = std.sys.Clock.now() + std.time.millis(pace.read_every_ms).ns.to_u64()
+            progress.failed = 0
+            docker_answers(own, mut progress.logged, count)
+            if progress.needs_name {
+                progress.needs_name = !read_name(socket, limits, own, mut progress.logged)?
+            }
+            // A stream that is silent may also be a Docker that is gone. The next reading shows it.
+            if next_news(news, pace.read_every_ms)? is .Some(.Ended { error }) { return error }
+        }
+    }
+}
+
+/// What the stream says next, or `.None` when it says nothing for this long.
+fn next_news(news: std.sync.Channel<docker.StreamNews>, wait_ms: i64) -> Option<docker.StreamNews>
+    fails { std.tasks.Cancelled }
+{
+    let next = news.recv_timeout(std.time.millis(wait_ms).ns.to_u64())
+    if next is .Ok(one) { return .Some(one.clone()) }
+    // Nobody closes the channel, so this is how a cancel shows.
+    if next is .Err(.Closed) { fail std.tasks.Cancelled {} }
+    .None
+}
+
+/// One reading. Returns how many services there are.
 fn read_services(
     socket: str,
     limits: docker.Limits,
     default_scheme: docker.Scheme,
     own: view Shared<Mutex<web.Own>>,
     mut logged: Logged,
-)
-    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.tasks.Cancelled }
+) -> u64
+    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { docker.ReadError }
 {
-    let containers = docker.read(socket, limits) catch {
-        docker.ReadError.Cancelled => fail std.tasks.Cancelled {},
-        e => {
-            own.with_mutex { mut now => { now.docker_away = true } }
-            if !logged.away { log("cannot read Docker: ${e.text()}") }
-            logged.away = true
-            return
-        },
-    }
+    let containers = docker.read(socket, limits)?
     let services = docker.services(containers, default_scheme)
-    let count = services.len()
-    own.with_mutex { mut now => {
-        now.services = .Some(services.clone())
-        now.docker_away = false
-    } }
+    let now = std.sys.Clock.now()
+    own.with_mutex { mut own => { own.lists.update(services, now) } }
     let unsupported = docker.unsupported(containers)
     for name in unsupported {
         if !logged.unsupported.contains(name) {
@@ -113,6 +180,11 @@ fn read_services(
         }
     }
     logged.unsupported = unsupported
+    services.len()
+}
+
+fn docker_answers(own: view Shared<Mutex<web.Own>>, mut logged: Logged, count: u64) needs { std.sys.Stdio } {
+    own.with_mutex { mut own => { own.docker_away = false } }
     if logged.away {
         log("Docker answers, services found: $count")
     } else if logged.nothing {
@@ -120,6 +192,25 @@ fn read_services(
     }
     logged.nothing = false
     logged.away = false
+}
+
+/// The program runs without Docker too: then the last list stays (spec §7.2).
+fn docker_is_away(own: view Shared<Mutex<web.Own>>, mut logged: Logged, error: docker.ReadError) needs { std.sys.Stdio } {
+    own.with_mutex { mut own => { own.docker_away = true } }
+    if !logged.away { log("cannot read Docker: ${error.text()}") }
+    logged.away = true
+}
+
+/// Moves changes that last to the settled list, until it is cancelled (spec §2.8). It goes on while
+/// Docker is away: a change from before that is as old as any other.
+fn settle_lists(own: view Shared<Mutex<web.Own>>, every_ms: i64)
+    needs { std.sys.Clock, std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    while true {
+        std.tasks.sleep(std.time.millis(every_ms))?
+        let now = std.sys.Clock.now()
+        own.with_mutex { mut own => { own.lists.tick(now) } }
+    }
 }
 
 /// Whether the name of the machine is known now. Until then it is the host of our address (spec §8.1).
@@ -200,8 +291,10 @@ pub fn main() -> u8 {
                     defer workers.join_ok()
                     defer pool.close()
                     // Next to the server, so that a slow Docker does not delay it.
-                    let reading = fork { follow_docker(DOCKER_SOCKET, docker.Limits {}, READ_EVERY_MS, settings, own)? }
-                    defer reading.cancel()
+                    let following = fork { follow_docker(DOCKER_SOCKET, docker.Limits {}, docker.Pace {}, settings, own)? }
+                    defer following.cancel()
+                    let settling = fork { settle_lists(own, SETTLE_EVERY_MS)? }
+                    defer settling.cancel()
                     server.run_on_signals(signals)?
                 }
             }
