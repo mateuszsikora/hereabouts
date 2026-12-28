@@ -184,6 +184,7 @@ An entry with **our** ID can arrive that we did not send: with a higher `time`, 
 - Sending again and drawing an ID happen at most once a minute, so no loop can arise.
 - After the change the old ID is an ordinary foreign entry. The server no longer reacts to it as its own.
 - An older entry of ours (lower `time`) that a neighbour still has is normal and is ignored.
+- Until we have published an entry since our start, there is nothing to compare with: only the `time` is taken over from an entry with the same `url`, however long ago the start was, and one with a different `url` is ignored.
 - One more case is always a conflict: an answer whose writer has our ID and a different `url` (§5.4).
 
 ### 3.5 Two IDs with the same address

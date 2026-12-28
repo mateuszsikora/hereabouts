@@ -1,0 +1,895 @@
+namespace hereabouts.exchange
+
+/// Our own server in these tests is `a`, at `address("a")`, and it starts at `T0`.
+const T0: u64 = 1_000_000_000
+/// The time of day at 0 of our monotonic clock, in milliseconds.
+const WALL: u64 = 1_798_459_200_000
+const SECOND_NS: u64 = 1_000_000_000
+const HOUR_NS: u64 = 60 * MINUTE_NS
+const DAY_NS: u64 = 24 * HOUR_NS
+const DAY_MS: u64 = 86_400_000
+
+/// The time of day of a machine with a correct clock.
+fn wall(now: u64) -> u64 { WALL + now / 1_000_000 }
+
+/// The ID that has this hexadecimal digit 32 times.
+fn id_of(digit: str) -> str {
+    let id = ""
+    for _ in 0..32 { id.push(digit) }
+    id
+}
+
+fn address(name: str) -> str { "http://dash-$name.example.lan" }
+
+fn service(name: str) -> hereabouts.docker.Service {
+    hereabouts.docker.Service { name: name.clone(), urls: ["http://$name.example.lan"], state: "running" }
+}
+
+fn own_of(name: str) -> Own { Own { name: "server-$name", services: [service("gallery")] } }
+
+/// An entry of server `digit` as raw text, with `rest` behind it.
+fn raw_at(url: str, digit: str, time: u64, rest: str) -> str {
+    json("{'id':'${id_of(digit)}','time':$time,'url':'$url'$rest}")
+}
+
+fn raw_of(digit: str, time: u64) -> str { raw_at(address(digit), digit, time, "") }
+
+fn arrival(now: u64) -> Arrival { Arrival { spare_id: id_of("9"), wall_ms: wall(now), now } }
+
+/// A request with these entries arrives.
+fn receive(mut r: Registry, raws: Vec<str>, now: u64) -> Applied {
+    let Entries { entries, .. } = decode_all(raws)
+    r.apply(move entries, arrival(now))
+}
+
+fn receive_one(mut r: Registry, raw: str, now: u64) -> Applied { receive(mut r, [raw.clone()], now) }
+
+fn empty() -> Registry { Registry.new(id_of("a"), address("a"), T0) }
+
+fn published() -> Registry {
+    let r = empty()
+    r.publish_own(own_of("a"), wall(T0), T0)
+    r
+}
+
+/// What is known of a server, as raw text. Empty when it is not known.
+fn raw_in(r: Registry, digit: str) -> str { raw_by_id(r, id_of(digit)) }
+
+fn time_in(r: Registry, id: str) -> u64 {
+    match r.known.get_view(id) { .Some(known) => known.entry.time, .None => 0 }
+}
+
+/// The first digit of every ID that the page shows, with its status.
+fn shown(r: Registry, now: u64) -> str {
+    std.text.join(["${s.id[0..1]} ${s.status.word()}" for s in r.view(now).servers], ", ")
+}
+
+fn Status.word(status: Status) -> str {
+    match status { .Available => "available", .Stale => "stale", .Dead => "dead" }
+}
+
+/// The first digits of the IDs in a message.
+fn passed_on(r: Registry, receiver: Option<str>, now: u64) -> str {
+    std.text.join([one.id[0..1].clone() for one in r.outgoing(receiver, now)], " ")
+}
+
+// From spec §3.2: which version wins.
+
+test "higher time wins, whatever order the versions come in" {
+    let r = published()
+    let _ = receive_one(mut r, raw_of("b", 5), T0)
+    let _ = receive_one(mut r, raw_of("b", 7), T0)
+    let _ = receive_one(mut r, raw_of("b", 6), T0)
+    assert raw_in(r, "b") == raw_of("b", 7)
+    let _ = receive(mut r, [raw_of("b", 8), raw_of("b", 9), raw_of("b", 7)], T0)
+    assert raw_in(r, "b") == raw_of("b", 9)
+}
+
+test "a tie in time ends equal on both sides" {
+    let one = raw_at(address("b"), "b", 5, json(",'name':'one'"))
+    let two = raw_at(address("b"), "b", 5, json(",'name':'two'"))
+    let r = published()
+    let s = published()
+    assert receive_one(mut r, one, T0).changed == [id_of("b")]
+    assert receive_one(mut r, two, T0).changed == [id_of("b")]
+    assert receive_one(mut s, two, T0).changed == [id_of("b")]
+    assert receive_one(mut s, one, T0) == Applied {}
+    assert raw_in(r, "b") == two
+    assert raw_in(s, "b") == two
+}
+
+test "time is compared only with an earlier time of the same server" {
+    let r = published()
+    // Far behind and far ahead of our clock and of each other.
+    let _ = receive(mut r, [raw_of("b", 0), raw_of("c", MAX_TIME)], T0)
+    let _ = receive_one(mut r, raw_of("b", 1), T0)
+    assert raw_in(r, "b") == raw_of("b", 1)
+    assert shown(r, T0) == "a available, b available, c available"
+}
+
+// From spec §3.1: handling entries.
+
+test "a field we do not know is passed on byte for byte" {
+    let raw = raw_at(address("b"), "b", 5, json(", 'future': 1,'services':[ 5, {'name':'x'} ]"))
+    let r = published()
+    let _ = receive_one(mut r, raw, T0)
+    assert r.outgoing(.None, T0).get(1)? == Outgoing { id: id_of("b"), raw }
+}
+
+test "a dropped entry does not stop the others" {
+    let r = published()
+    let _ = receive(mut r, [raw_of("b", 18446744073709551615), "5", raw_of("c", 5)], T0)
+    assert shown(r, T0) == "a available, c available"
+}
+
+// From spec §3.3: our own time.
+
+test "our own time is the time of day and never goes back" {
+    let r = empty()
+    r.publish_own(own_of("a"), WALL, T0)
+    assert time_in(r, r.own_id) == WALL
+    r.publish_own(own_of("a"), WALL + 10, T0)
+    assert time_in(r, r.own_id) == WALL + 10
+    r.publish_own(own_of("a"), WALL + 10, T0)
+    assert time_in(r, r.own_id) == WALL + 11
+    r.publish_own(own_of("a"), 5, T0)
+    assert time_in(r, r.own_id) == WALL + 12
+}
+
+// From spec §3.4: our own entry comes back.
+
+test "same url soon after our start: only the time is taken over" {
+    let r = published()
+    let old = raw_at("http://DASH-a.example.lan:80/", "a", WALL + DAY_MS, json(",'name':'old','services':[]"))
+    assert receive_one(mut r, old, T0 + STALE_NS) == Applied { resend_own: true }
+    assert r.own_id == id_of("a")
+    let ours = decode(raw_in(r, "a"))?
+    assert ours.time == WALL + DAY_MS + 1
+    assert ours.content.name == .Some("server-a")
+    assert ours.content.services == .Some([service("gallery")])
+    assert r.view(T0).warnings.is_empty()
+}
+
+test "same time and different content counts as coming back" {
+    let r = published()
+    assert receive_one(mut r, raw_of("a", wall(T0)), T0) == Applied { resend_own: true }
+    assert time_in(r, r.own_id) == wall(T0) + 1
+}
+
+test "before our first entry the time is taken over, however long that takes" {
+    let r = empty()
+    // Docker does not answer, and a neighbour returns our old entry with every heartbeat.
+    for step in 0..=12 {
+        assert receive_one(mut r, raw_of("a", WALL + DAY_MS), T0 + step * 5 * MINUTE_NS) == Applied {}
+    }
+    assert r.outgoing(.None, T0 + HOUR_NS).is_empty()
+    r.publish_own(own_of("a"), wall(T0 + HOUR_NS), T0 + HOUR_NS)
+    assert r.own_id == id_of("a")
+    assert time_in(r, r.own_id) == WALL + DAY_MS + 1
+}
+
+test "before our first entry one with a different url is ignored" {
+    // Our address was changed, and a neighbour still has the entry with the old one.
+    let old = raw_at(address("old"), "a", WALL, "")
+    let r = empty()
+    assert receive_one(mut r, old, T0) == Applied {}
+    assert answer(mut r, "c", old, T0 + HOUR_NS) == Applied {}
+    r.publish_own(own_of("a"), WALL + 5, T0 + HOUR_NS)
+    assert receive_one(mut r, old, T0 + HOUR_NS) == Applied {}
+    assert r.own_id == id_of("a")
+    // Its time was not taken over. A clone comes again, and then it is a conflict.
+    assert time_in(r, r.own_id) == WALL + 5
+    assert receive_one(mut r, raw_at(address("old"), "a", WALL + 6, ""), T0 + HOUR_NS).new_id.is_some()
+}
+
+test "before our first entry the answer of a clone is a conflict all the same" {
+    let r = empty()
+    // There is nothing to send again yet.
+    assert answer(mut r, "a", raw_at(address("b"), "a", 5, ""), T0)
+        == Applied { changed: [id_of("a")], new_id: .Some(id_of("9")) }
+    r.publish_own(own_of("a"), WALL, T0)
+    assert shown(r, T0) == "9 available, a available"
+}
+
+test "same url later than 15 minutes after our start is a conflict" {
+    let r = published()
+    let applied = receive_one(mut r, raw_of("a", WALL + DAY_MS), T0 + STALE_NS + 1)
+    assert applied == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")) }
+    assert r.own_id == id_of("9")
+}
+
+test "a different url is a conflict: new ID, warning, and the old one is an ordinary server" {
+    let r = published()
+    let other = raw_at(address("b"), "a", WALL + DAY_MS, "")
+    let applied = receive_one(mut r, other, T0)
+    assert applied == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")) }
+    assert r.view(T0).warnings == [Warning.TakenId { old_id: id_of("a"), url: address("b") }]
+    // Our entry has the new ID, the time of day and the services it had.
+    let ours = decode(raw_in(r, "9"))?
+    assert ours.time == wall(T0)
+    assert ours.content.services == .Some([service("gallery")])
+    assert raw_in(r, "a") == other
+    // It rises like any other server, and we no longer react.
+    let newer = raw_at(address("b"), "a", WALL + 2 * DAY_MS, "")
+    assert receive_one(mut r, newer, T0 + HOUR_NS) == Applied {}
+    assert raw_in(r, "a") == newer
+    assert shown(r, T0 + HOUR_NS) == "9 available, a available"
+}
+
+test "an older entry of ours is ignored, and so is the same one" {
+    let r = published()
+    let ours = raw_in(r, "a")
+    let raws: Vec<str> = [raw_of("a", WALL), raw_at(address("b"), "a", WALL, ""), ours.clone()]
+    assert receive(mut r, raws, T0 + HOUR_NS) == Applied {}
+    assert raw_in(r, "a") == ours
+}
+
+/// An answer from `from` with this entry arrives.
+fn answer(mut r: Registry, from: str, raw: str, now: u64) -> Applied {
+    let Entries { entries, .. } = decode_all([raw.clone()])
+    r.apply(move entries, Arrival { answer_from: .Some(id_of(from)), ..arrival(now) })
+}
+
+test "an answer whose writer has our ID and a different url is always a conflict" {
+    let clone = raw_at(address("b"), "a", 5, "")
+    let r = published()
+    // An old entry of ours that a neighbour returns does not count.
+    assert answer(mut r, "c", clone, T0) == Applied {}
+    // Neither does our own answer, or a request: its receiver decides, or both would change.
+    assert answer(mut r, "a", raw_of("a", 5), T0) == Applied {}
+    assert receive_one(mut r, clone, T0) == Applied {}
+    assert answer(mut r, "a", clone, T0) == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")) }
+    // The old ID has the entry of the clone, although ours had a higher time.
+    assert raw_in(r, "a") == clone
+}
+
+test "sending again and drawing an ID happen at most once a minute" {
+    let r = published()
+    assert receive_one(mut r, raw_of("a", WALL + DAY_MS), T0).resend_own
+    assert receive_one(mut r, raw_of("a", WALL + 2 * DAY_MS), T0 + MINUTE_NS - 1) == Applied {}
+    let clone = raw_at(address("b"), "a", WALL + 3 * DAY_MS, "")
+    assert receive_one(mut r, clone, T0 + MINUTE_NS - 1) == Applied {}
+    // The time is taken over all the same, so our next entry wins.
+    r.publish_own(own_of("a"), WALL, T0 + MINUTE_NS - 1)
+    assert time_in(r, r.own_id) == WALL + 2 * DAY_MS + 1
+    assert receive_one(mut r, clone, T0 + MINUTE_NS).new_id == .Some(id_of("9"))
+    // The same with the new ID.
+    let again = raw_at(address("c"), "9", WALL + 3 * DAY_MS, "")
+    assert receive_one(mut r, again, T0 + 2 * MINUTE_NS - 1) == Applied {}
+    assert receive_one(mut r, again, T0 + 2 * MINUTE_NS).new_id.is_some()
+}
+
+test "the highest time does not hold our ID for ever" {
+    let r = published()
+    assert receive_one(mut r, raw_of("a", MAX_TIME), T0).resend_own
+    assert time_in(r, r.own_id) == MAX_TIME
+    assert decode(raw_in(r, "a"))?.time == MAX_TIME
+    r.publish_own(own_of("a"), WALL, T0)
+    assert receive_one(mut r, raw_of("a", MAX_TIME), T0 + HOUR_NS).new_id == .Some(id_of("9"))
+    assert time_in(r, r.own_id) == wall(T0 + HOUR_NS)
+}
+
+// From spec §3.6: what counts as a change of content.
+
+test "a change of name, url, services or truncated is new content" {
+    let r = published()
+    let time = 5u64
+    // The first sight too.
+    let versions = [
+        "", ",'name':'b'", ",'name':'b','services':[]", ",'name':'b','services':[$GALLERY]",
+        ",'name':'b','services':[$GALLERY],'truncated':true", ",'name':'c','services':[$GALLERY],'truncated':true",
+    ]
+    for rest in versions {
+        time += 1
+        assert receive_one(mut r, raw_at(address("b"), "b", time, json(rest)), T0).changed == [id_of("b")]
+    }
+    assert receive_one(mut r, raw_at(address("c"), "b", time + 1, json(",'name':'c','services':[$GALLERY],'truncated':true")), T0).changed
+        == [id_of("b")]
+}
+
+test "a new time or a change in a field we do not know is no new content" {
+    let r = published()
+    let _ = receive_one(mut r, raw_of("b", 5), T0)
+    assert receive_one(mut r, raw_of("b", 6), T0) == Applied {}
+    assert receive_one(mut r, raw_at(address("b"), "b", 7, json(",'future':1")), T0) == Applied {}
+    assert receive_one(mut r, raw_at("http://DASH-b.example.lan:80/", "b", 8, ""), T0) == Applied {}
+    assert decode(raw_in(r, "b"))?.time == 8
+}
+
+// From spec §6.1: states of a server.
+
+test "available, stale after 15 minutes, dead after an hour, removed after 7 days" {
+    let r = published()
+    let _ = receive_one(mut r, raw_at(address("b"), "b", 5, json(",'name':'server-b','services':[$GALLERY]")), T0)
+    let cases = [
+        (STALE_NS - 1, "a available, b available"), (STALE_NS, "a available, b stale"),
+        (HOUR_NS - 1, "a available, b stale"), (HOUR_NS, "a available, b dead"),
+        (7 * DAY_NS - 1, "a available, b dead"), (7 * DAY_NS, "a available"),
+    ]
+    for (age, want) in cases { assert shown(r, T0 + age) == want }
+    assert r.view(T0 + HOUR_NS - 1).servers.get(1)?.services == .Some([hereabouts.docker.Service { state: "healthy", ..service("gallery") }])
+    let dead = r.view(T0 + HOUR_NS).servers.get(1)?
+    assert dead.last_seen_seconds == 3600
+    assert dead.services == .Some([hereabouts.docker.Service { state: "unknown", ..service("gallery") }])
+    assert r.expire(T0 + 7 * DAY_NS - 1).is_empty()
+    assert r.expire(T0 + 7 * DAY_NS) == [Forgotten { id: id_of("b"), url: address("b") }]
+    assert raw_in(r, "b") == ""
+    assert shown(r, T0 + 30 * DAY_NS) == "a available"
+}
+
+test "only a rise counts as a sign of life" {
+    let one = raw_at(address("b"), "b", 5, json(",'name':'one'"))
+    let two = raw_at(address("b"), "b", 5, json(",'name':'two'"))
+    let r = published()
+    let _ = receive_one(mut r, one, T0)
+    // The same version, an older one, and the other side of a tie.
+    let _ = receive(mut r, [one, raw_of("b", 4), two.clone()], T0 + STALE_NS)
+    assert raw_in(r, "b") == two
+    assert shown(r, T0 + STALE_NS) == "a available, b stale"
+    let _ = receive_one(mut r, raw_of("b", 6), T0 + STALE_NS)
+    assert shown(r, T0 + STALE_NS) == "a available, b available"
+}
+
+test "a dead server is alive again after a rise" {
+    let r = published()
+    let _ = receive_one(mut r, raw_of("b", 5), T0)
+    assert shown(r, T0 + DAY_NS) == "a available, b dead"
+    let _ = receive_one(mut r, raw_of("b", 6), T0 + DAY_NS)
+    assert shown(r, T0 + DAY_NS) == "a available, b available"
+}
+
+test "a clock read before the last rise is no age" {
+    let r = published()
+    let _ = receive_one(mut r, raw_of("b", 5), T0 + 10)
+    assert shown(r, T0) == "a available, b available"
+}
+
+test "a dead server is not passed on, except to its owner" {
+    let r = published()
+    let _ = receive(mut r, [raw_of("b", 5), raw_of("c", 5)], T0)
+    assert passed_on(r, .None, T0 + HOUR_NS - 1) == "a b c"
+    assert passed_on(r, .None, T0 + HOUR_NS) == "a"
+    assert passed_on(r, .Some(id_of("c")), T0 + HOUR_NS) == "a c"
+    // Somebody we do not know, and ourselves.
+    assert passed_on(r, .Some(id_of("d")), T0 + HOUR_NS) == "a"
+    assert passed_on(r, .Some(id_of("a")), T0 + HOUR_NS) == "a"
+}
+
+test "a server without a name has the host of its address" {
+    let r = published()
+    let raws: Vec<str> = [raw_at("http://192.0.2.10:8080", "b", 5, ""), raw_at(address("c"), "c", 5, json(",'name':' '"))]
+    let _ = receive(mut r, raws, T0)
+    assert [s.name.clone() for s in r.view(T0).servers] == ["server-a", "192.0.2.10", "dash-c.example.lan"]
+}
+
+// From spec §3.5: two IDs with the same address.
+
+/// An entry of a server at the one address that several share.
+fn shared(digit: str, time: u64) -> str { raw_at(address("shared"), digit, time, "") }
+
+fn has_shared(r: Registry, digits: Vec<str>, now: u64) -> bool {
+    r.view(now).warnings == [Warning.SharedAddress { url: address("shared"), ids: [id_of(digit) for digit in digits] }]
+}
+
+test "of two IDs with one address the one that rose last is shown and passed on" {
+    let r = published()
+    let _ = receive_one(mut r, shared("b", 5), T0)
+    let _ = receive_one(mut r, shared("c", 3), T0 + 1)
+    assert shown(r, T0 + 1) == "a available, c available"
+    assert passed_on(r, .None, T0 + 1) == "a c"
+    // The hidden one still gets its own entry.
+    assert passed_on(r, .Some(id_of("b")), T0 + 1) == "a b c"
+    let _ = receive_one(mut r, shared("b", 6), T0 + 2)
+    assert shown(r, T0 + 2) == "a available, b available"
+    assert r.view(T0 + 2).warnings.is_empty()
+}
+
+test "when both appeared at the same moment the lower ID wins until the next rise" {
+    let r = published()
+    let _ = receive(mut r, [shared("c", 5), shared("b", 5)], T0)
+    assert shown(r, T0) == "a available, b available"
+    let _ = receive_one(mut r, shared("c", 6), T0 + 1)
+    assert shown(r, T0 + 1) == "a available, c available"
+}
+
+test "addresses are compared in their canonical form" {
+    let r = published()
+    let raws: Vec<str> = [raw_at("http://Dash.example.lan:80/", "b", 5, ""), raw_at("http://dash.example.lan", "c", 5, "")]
+    let _ = receive(mut r, raws, T0)
+    assert shown(r, T0) == "a available, b available"
+}
+
+test "a server never hides its own entry, and its former self is hidden at once" {
+    let former = raw_at(address("a"), "0", WALL, "")
+    // Before our first entry too.
+    let r = empty()
+    let _ = receive_one(mut r, former, T0)
+    assert shown(r, T0) == ""
+    r.publish_own(own_of("a"), wall(T0), T0 + 1)
+    assert shown(r, T0 + 1) == "a available"
+    // The former self has the lower ID, and here it also rises last.
+    let _ = receive_one(mut r, raw_at(address("a"), "0", WALL + 1, ""), T0 + 2)
+    assert shown(r, T0 + 2) == "a available"
+    assert passed_on(r, .None, T0 + 2) == "a"
+    assert r.view(T0 + 2).warnings.is_empty()
+}
+
+test "two live servers with one address are both shown, with a warning, until one stops" {
+    let r = published()
+    let _ = receive(mut r, [shared("b", 1), shared("c", 1)], T0)
+    let _ = receive_one(mut r, shared("b", 2), T0 + 5 * MINUTE_NS)
+    let _ = receive_one(mut r, shared("c", 2), T0 + 6 * MINUTE_NS)
+    let _ = receive_one(mut r, shared("b", 3), T0 + 10 * MINUTE_NS)
+    let _ = receive_one(mut r, shared("c", 3), T0 + 11 * MINUTE_NS - 1)
+    assert shown(r, T0 + 11 * MINUTE_NS) == "a available, c available"
+    let _ = receive_one(mut r, shared("c", 4), T0 + 11 * MINUTE_NS)
+    let both = T0 + 11 * MINUTE_NS
+    assert has_shared(r, ["b", "c"], both)
+    assert shown(r, both) == "a available, b available, c available"
+    assert passed_on(r, .None, both) == "a b c"
+    // b stops. c goes on.
+    let _ = receive_one(mut r, shared("c", 5), T0 + 16 * MINUTE_NS)
+    let last = T0 + 10 * MINUTE_NS + STALE_NS
+    assert has_shared(r, ["b", "c"], last - 1)
+    assert r.view(last).warnings.is_empty()
+    assert shown(r, last) == "a available, c available"
+    // We know already that these are two servers, so one rise is enough when b comes back.
+    let _ = receive(mut r, [shared("b", 4), shared("c", 6)], T0 + 28 * MINUTE_NS)
+    assert has_shared(r, ["b", "c"], T0 + 28 * MINUTE_NS)
+}
+
+test "the first sight does not count as a rise of a live server" {
+    let r = published()
+    let _ = receive(mut r, [shared("b", 1), shared("c", 1)], T0)
+    let _ = receive(mut r, [shared("b", 2), shared("c", 2)], T0 + 6 * MINUTE_NS)
+    assert r.view(T0 + 6 * MINUTE_NS).warnings.is_empty()
+    let _ = receive(mut r, [shared("b", 3), shared("c", 3)], T0 + 11 * MINUTE_NS)
+    assert has_shared(r, ["b", "c"], T0 + 11 * MINUTE_NS)
+}
+
+test "rises from before we knew both do not count" {
+    let r = published()
+    for minute in 0..=20 { let _ = receive_one(mut r, shared("b", minute), T0 + minute * MINUTE_NS) }
+    // c is new, and b rises once more: that is a server that lost its file, with news on the way.
+    let start = T0 + 20 * MINUTE_NS
+    let _ = receive(mut r, [shared("c", 1), shared("b", 21)], start)
+    for minute in 1..=10 { let _ = receive_one(mut r, shared("c", 1 + minute), start + minute * MINUTE_NS) }
+    let _ = receive_one(mut r, shared("b", 22), start + 10 * MINUTE_NS)
+    assert r.view(start + 10 * MINUTE_NS).warnings.is_empty()
+    let _ = receive_one(mut r, shared("b", 23), start + 15 * MINUTE_NS)
+    assert has_shared(r, ["b", "c"], start + 15 * MINUTE_NS)
+}
+
+test "a server that moves away from the address ends the warning" {
+    let r = published()
+    for step in 0..=2 {
+        let _ = receive(mut r, [shared("b", 1 + step), shared("c", 1 + step)], T0 + step * 5 * MINUTE_NS)
+    }
+    let now = T0 + 10 * MINUTE_NS
+    assert has_shared(r, ["b", "c"], now)
+    let _ = receive_one(mut r, raw_of("c", 9), now)
+    assert r.view(now).warnings.is_empty()
+    // Back again: only what it does at this address from now on counts.
+    let _ = receive_one(mut r, shared("c", 10), now + MINUTE_NS)
+    let _ = receive_one(mut r, shared("b", 10), now + MINUTE_NS)
+    assert r.view(now + MINUTE_NS).warnings.is_empty()
+}
+
+test "a live server at our own address is shown next to us, with a warning" {
+    let r = published()
+    for step in 0..=2 {
+        let now = T0 + step * 5 * MINUTE_NS
+        r.publish_own(own_of("a"), wall(now), now)
+        let _ = receive_one(mut r, raw_at(address("a"), "b", 1 + step, ""), now + 1)
+        assert shown(r, now + 1) == (if step < 2 { "a available" } else { "a available, b available" })
+    }
+    assert r.view(T0 + 10 * MINUTE_NS + 1).warnings == [Warning.SharedAddress { url: address("a"), ids: [id_of("a"), id_of("b")] }]
+}
+
+test "the memory of rises stays short" {
+    let r = published()
+    // Somebody opens the page every 10 seconds for a day.
+    for step in 0..8640 { let _ = receive_one(mut r, raw_of("b", step), T0 + step * SECOND_NS * 10) }
+    // And somebody sends many versions at once.
+    let _ = receive(mut r, [raw_of("b", 9000 + n) for n in 0..100], T0 + DAY_NS)
+    match r.known.get_view(id_of("b")) {
+        .Some(known) => assert known.rises.len() <= 32,
+        .None => assert false,
+    }
+}
+
+// Several servers. Every message goes through the same functions as in the program, and the time
+// is a number, so days pass at once.
+
+struct Node {
+    registry: Registry,
+    own: Own,
+    /// How far the clock of the machine is behind.
+    behind_ms: u64 = 0,
+    on: bool = true,
+    /// Where it can send to.
+    peers: Vec<u64>,
+    /// Which ID answered at a peer the last time.
+    answered: Map<u64, str>,
+    has_news: bool = false,
+}
+
+struct World {
+    nodes: Vec<Node>,
+    now: u64 = T0,
+    messages: u64 = 0,
+    new_ids: u64 = 0,
+}
+
+fn World.new() -> World { World { nodes: [] } }
+
+fn World.add(mut w: World, digit: str, url: str, peers: Vec<u64>) {
+    let registry = Registry.new(id_of(digit), url, w.now)
+    w.nodes.push(Node { registry, own: own_of(digit), peers: peers.clone(), answered: Map.new() })
+    w.publish(w.nodes.len() - 1)
+}
+
+fn World.wall(w: World, at: u64) -> u64 { wall(w.now) - w.nodes[at].behind_ms }
+
+fn World.publish(mut w: World, at: u64) {
+    let wall_ms = w.wall(at)
+    w.nodes[at].registry.publish_own(w.nodes[at].own.clone(), wall_ms, w.now)
+}
+
+/// The program starts again with its file but without its memory.
+fn World.restart(mut w: World, at: u64) {
+    let old = w.nodes[at].registry
+    w.nodes[at].registry = Registry.new(old.own_id, old.own_url, w.now)
+    w.nodes[at].answered.clear()
+    w.publish(at)
+}
+
+fn World.deliver(mut w: World, to: u64, raws: Vec<str>, answer_from: Option<str>) {
+    w.messages += 1
+    let Entries { entries, .. } = decode_all(raws)
+    let spare_id = std.text.join(["0" for _ in 0..31], "").concat("${w.new_ids + 1}")
+    let arrival = Arrival { answer_from: answer_from.clone(), spare_id, wall_ms: w.wall(to), now: w.now }
+    let applied = w.nodes[to].registry.apply(move entries, arrival)
+    if applied.new_id.is_some() { w.new_ids += 1 }
+    if applied.resend_own || !applied.changed.is_empty() { w.nodes[to].has_news = true }
+}
+
+@derive(Copy, Eq)
+enum Lost { Nothing, Request, Answer }
+
+/// One request and its answer.
+fn World.exchange(mut w: World, from: u64, to: u64, lost: Lost) {
+    if !w.nodes[from].on || !w.nodes[to].on || lost == .Request { return }
+    let request = [one.raw.clone() for one in w.nodes[from].registry.outgoing(w.nodes[from].answered.get_cloned(to), w.now)]
+    let asker = w.nodes[from].registry.own_id.clone()
+    w.deliver(to, request, .None)
+    if lost == .Answer { return }
+    let answer = [one.raw.clone() for one in w.nodes[to].registry.outgoing(.Some(asker), w.now)]
+    let writer = w.nodes[to].registry.own_id.clone()
+    w.nodes[from].answered.insert(to, writer.clone())
+    w.deliver(from, answer, .Some(writer))
+}
+
+fn World.round(mut w: World, from: u64) {
+    w.nodes[from].has_news = false
+    for to in w.nodes[from].peers.clone() { w.exchange(from, to, .Nothing) }
+}
+
+/// Whoever has news tells its peers, until nobody has any. Without an end this would not stop.
+fn World.settle(mut w: World) {
+    for _ in 0..50 {
+        let quiet = true
+        for at in 0..w.nodes.len() {
+            if w.nodes[at].has_news { quiet = false; w.round(at) }
+        }
+        if quiet { return }
+    }
+    // The messages circle.
+    assert false
+}
+
+/// The heartbeat of one server.
+fn World.beat(mut w: World, at: u64) {
+    if !w.nodes[at].on { return }
+    w.publish(at)
+    w.round(at)
+    w.settle()
+}
+
+/// Heartbeats of everyone, every 5 minutes, one second apart.
+fn World.run(mut w: World, minutes: u64) {
+    for _ in 0..minutes / 5 {
+        for at in 0..w.nodes.len() {
+            w.now += SECOND_NS
+            w.beat(at)
+        }
+        w.now += 5 * MINUTE_NS - w.nodes.len() * SECOND_NS
+    }
+}
+
+fn World.shown(w: World, at: u64) -> str { shown(w.nodes[at].registry, w.now) }
+
+test "a chain of servers knows all of itself" {
+    let w = World.new()
+    w.add("a", address("a"), [1])
+    w.add("b", address("b"), [2])
+    w.add("c", address("c"), [])
+    // Each one sends only to the next, so a hears about c with its second message.
+    w.run(10)
+    for at in 0..3 { assert w.shown(at) == "a available, b available, c available" }
+}
+
+test "a clock that went back" {
+    let w = World.new()
+    w.add("a", address("a"), [1])
+    w.add("b", address("b"), [0])
+    w.run(60)
+    let before = time_in(w.nodes[1].registry, id_of("a"))
+    // Back by a year, and with other services than before.
+    w.nodes[0].behind_ms = 365 * DAY_MS
+    w.nodes[0].own = Own { name: "server-a", services: [service("wiki")] }
+    w.restart(0)
+    assert time_in(w.nodes[0].registry, id_of("a")) < before
+    w.round(0)
+    // The neighbour returned the old entry, and we go on from its time.
+    assert time_in(w.nodes[0].registry, id_of("a")) == before + 1
+    w.settle()
+    assert w.nodes[1].registry.view(w.now).servers.get(0)?.services == .Some([service("wiki")])
+    assert w.new_ids == 0
+    // It is accepted from now on, although its clock is still wrong.
+    w.run(180)
+    assert w.shown(1) == "a available, b available"
+    assert w.new_ids == 0
+}
+
+test "a clock that went back, seen by a neighbour that thinks we are dead" {
+    let w = World.new()
+    w.add("a", address("a"), [1])
+    w.add("b", address("b"), [0])
+    w.run(10)
+    w.nodes[0].on = false
+    w.run(24 * 60)
+    assert w.shown(1) == "a dead, b available"
+    w.nodes[0].on = true
+    w.nodes[0].behind_ms = 365 * DAY_MS
+    w.restart(0)
+    w.round(0)
+    w.settle()
+    assert w.shown(1) == "a available, b available"
+    assert w.new_ids == 0
+}
+
+test "a clock that went back, when only the neighbour can connect" {
+    let w = World.new()
+    w.add("a", address("a"), [])
+    w.add("b", address("b"), [0])
+    w.run(10)
+    w.nodes[0].on = false
+    w.run(24 * 60)
+    assert w.shown(1) == "a dead, b available"
+    w.nodes[0].on = true
+    w.nodes[0].behind_ms = 365 * DAY_MS
+    w.restart(0)
+    // The request brings the old entry of a, and the answer has the new one.
+    w.beat(1)
+    assert w.shown(1) == "a available, b available"
+    assert w.new_ids == 0
+}
+
+test "a dead server does not come back, also when neighbours restart" {
+    let w = World.new()
+    w.add("a", address("a"), [1, 2])
+    w.add("b", address("b"), [0, 2])
+    w.add("c", address("c"), [0, 1])
+    w.run(10)
+    w.nodes[0].on = false
+    w.run(50)
+    // c forgets everything, hears about a from b, and takes it for new.
+    w.restart(2)
+    w.run(10)
+    assert w.shown(1) == "a dead, b available, c available"
+    assert w.shown(2) == "a available, b available, c available"
+    w.run(55)
+    assert w.shown(2) == "a dead, b available, c available"
+    // Now nobody passes it on, so another restart really forgets it.
+    w.restart(1)
+    w.run(5)
+    assert w.shown(1) == "b available, c available"
+    let forgotten: Vec<Forgotten> = []
+    for _ in 0..8 * 24 {
+        w.run(60)
+        assert w.shown(1) == "b available, c available"
+        forgotten.append_move(w.nodes[2].registry.expire(w.now))
+    }
+    assert forgotten == [Forgotten { id: id_of("a"), url: address("a") }]
+    assert w.shown(2) == "b available, c available"
+}
+
+test "a healthy server behind intermediaries is never stale because of them" (seed: u64) {
+    // d hears about a through b and c, and c through b.
+    let w = World.new()
+    w.add("a", address("a"), [1])
+    w.add("b", address("b"), [2])
+    w.add("c", address("c"), [3])
+    w.add("d", address("d"), [])
+    let t = std.tape.fresh(seed)
+    let next: Vec<u64> = [T0 + t.pick(5 * MINUTE_NS) for _ in 0..4]
+    // Only heartbeats, no news, for six hours. No beat is exactly on time.
+    let looks = 0u64
+    let healthy = 0u64
+    for second in 0..6 * 3600 {
+        w.now = T0 + second * SECOND_NS
+        for at in 0..4 {
+            if next[at] > w.now { continue }
+            next[at] += 5 * MINUTE_NS + t.pick(3 * SECOND_NS)
+            w.publish(at)
+            w.round(at)
+        }
+        // After 20 minutes everyone has heard of everyone.
+        if second < 1200 || second % 30 > 0 { continue }
+        for at in 2..4 {
+            looks += 1
+            if w.shown(at) == "a available, b available, c available, d available" { healthy += 1 }
+        }
+    }
+    assert looks == 2 * (6 * 3600 - 1200) / 30
+    assert healthy == looks
+}
+
+test "a server that lost its file replaces its old ID at once, without a warning" {
+    let w = World.new()
+    w.add("a", address("a"), [1])
+    w.add("b", address("b"), [0, 2])
+    w.add("c", address("c"), [1])
+    w.run(60)
+    // The same server and address, but a new ID that is higher than the old one.
+    w.nodes[0].registry = Registry.new(id_of("e"), address("a"), w.now)
+    w.beat(0)
+    for step in 0..30 {
+        assert w.shown(0) == "b available, c available, e available"
+        assert w.shown(1) == "b available, c available, e available"
+        assert w.shown(2) == "b available, c available, e available"
+        for at in 0..3 { assert w.nodes[at].registry.view(w.now).warnings.is_empty() }
+        w.run(5)
+    }
+}
+
+test "two live servers with one address are noticed by all, and the warning ends after one stops" {
+    let w = World.new()
+    w.add("a", address("shared"), [2])
+    w.add("b", address("shared"), [2])
+    w.add("c", address("c"), [0])
+    w.run(30)
+    for at in 0..3 {
+        assert has_shared(w.nodes[at].registry, ["a", "b"], w.now)
+        assert w.shown(at) == "a available, b available, c available"
+    }
+    w.nodes[1].on = false
+    w.run(20)
+    assert w.nodes[2].registry.view(w.now).warnings.is_empty()
+    assert w.shown(2) == "a available, c available"
+}
+
+/// Two servers with one ID, for example after cloning an SD card, and a third one between them.
+fn clones(second_url: str) -> World {
+    let w = World.new()
+    w.add("a", address("a"), [2])
+    w.add("a", second_url, [2])
+    // An address leads to one machine only.
+    w.add("c", address("c"), if second_url == address("a") { [0] } else { [0, 1] })
+    w.nodes[1].own = Own { name: "server-b", services: [service("wiki")] }
+    w
+}
+
+test "two owners of one ID with different addresses: one new ID and few messages" {
+    let w = clones(address("b"))
+    w.run(5)
+    assert w.new_ids == 1
+    assert w.messages < 60
+    w.run(120)
+    assert w.new_ids == 1
+    assert w.nodes[0].registry.own_id != w.nodes[1].registry.own_id
+    for at in 0..3 { assert w.nodes[at].registry.view(w.now).servers.len() == 3 }
+    // Then only heartbeats: 4 requests with their answers every 5 minutes.
+    let before = w.messages
+    w.run(60)
+    assert w.messages - before == 12 * 4 * 2
+}
+
+test "two owners of one ID with the same address: one new ID and few messages" {
+    let w = clones(address("a"))
+    w.run(30)
+    assert w.new_ids == 1
+    assert w.messages < 300
+    w.run(120)
+    assert w.new_ids == 1
+    // Now they are two live servers with one address.
+    let registry = w.nodes[2].registry
+    assert registry.view(w.now).servers.len() == 3
+    assert registry.view(w.now).warnings.len() == 1
+    let before = w.messages
+    w.run(60)
+    assert w.messages - before == 12 * 3 * 2
+}
+
+// Everyone ends with the same result, whatever arrives in which order.
+
+fn shuffled(raws: Vec<str>, mut t: std.Tape) -> Vec<str> {
+    let left = raws.clone()
+    let out: Vec<str> = []
+    while !left.is_empty() {
+        if left.try_remove(t.pick(left.len())) is .Some(raw) { out.push(raw.clone()) }
+    }
+    out
+}
+
+test "the same versions in any order, with losses, end equal" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..20 {
+        let versions: Vec<str> = []
+        for digit in ["b", "c", "d"] {
+            for n in 0..9 { versions.push(raw_at(address(digit), digit, n / 3, json(",'name':'${n % 3}'"))) }
+        }
+        let registries: Vec<Registry> = [published(), published(), published()]
+        for r in mut registries {
+            // Each one misses about a third, but gets the rest twice and in its own order.
+            let some = [raw.clone() for raw in versions if t.pick(3) > 0]
+            for raw in shuffled(some, mut t) { let _ = receive_one(mut r, raw, T0) }
+            let _ = receive(mut r, shuffled(some, mut t), T0)
+        }
+        // Then what each one has goes to all the others.
+        let all: Vec<str> = []
+        for r in registries { for one in r.outgoing(.None, T0) { if one.id != r.own_id { all.push(one.raw.clone()) } } }
+        for r in mut registries { let _ = receive(mut r, shuffled(all, mut t), T0) }
+        for digit in ["b", "c", "d"] {
+            assert raw_in(registries[0], digit) == raw_in(registries[1], digit)
+            assert raw_in(registries[0], digit) == raw_in(registries[2], digit)
+        }
+    }
+}
+
+/// All entries that a server shows, byte for byte.
+fn World.known(w: World, at: u64) -> Vec<str> {
+    let r = w.nodes[at].registry
+    [raw_by_id(r, server.id) for server in r.view(w.now).servers]
+}
+
+fn raw_by_id(r: Registry, id: str) -> str {
+    match r.known.get_view(id) { .Some(known) => known.entry.raw.clone(), .None => "" }
+}
+
+test "servers that exchange in random order and lose messages end equal" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let w = World.new()
+    for at in 0..5 {
+        let digit = "bcdef"[at..at + 1].clone()
+        w.add(digit, address(digit), [to for to in 0..5 if to != at])
+    }
+    for step in 0..400 {
+        w.now += t.pick(20 * SECOND_NS)
+        let at = t.pick(5)
+        match t.pick(40) {
+            // A restart with a clock that went back, a lost file, and new services.
+            0 => { w.nodes[at].behind_ms = t.pick(DAY_MS); w.restart(at) },
+            1 => {
+                let new = Registry.new(id_of("$at"), w.nodes[at].registry.own_url.clone(), w.now)
+                w.nodes[at].registry = move new
+                w.publish(at)
+            },
+            n if n < 10 => { w.nodes[at].own.services = [service("s$step")]; w.publish(at) },
+            _ => {
+                let to = (at + 1 + t.pick(4)) % 5
+                w.exchange(at, to, match t.pick(9) { 0 | 1 | 2 => .Request, 3 | 4 => .Answer, _ => .Nothing })
+            },
+        }
+    }
+    // Now nothing gets lost any more. A minute has to pass between two reactions of one server.
+    for _ in 0..4 {
+        for at in 0..5 { w.now += 15 * SECOND_NS; w.beat(at) }
+    }
+    let first = w.known(0)
+    assert first.len() == 5
+    for at in 1..5 { assert w.known(at) == first }
+    // And it is the newest that everyone has.
+    for at in 0..5 { assert first.contains(raw_by_id(w.nodes[at].registry, w.nodes[at].registry.own_id)) }
+}

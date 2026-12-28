@@ -1,0 +1,185 @@
+namespace hereabouts.exchange
+
+const ID_A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const GALLERY: str = r#"{"name":"gallery","urls":["http://gallery.example.lan"],"state":"healthy"}"#
+
+/// JSON is easier to read here with `'` for its quotes. A raw text cannot have `$` in it.
+fn json(text: str) -> str { text.replace("'", "\"") }
+
+/// An entry with these fields behind a good `id`, `time` and `url`.
+fn with_fields(rest: str) -> str {
+    json("{'id':'$ID_A','time':5,'url':'http://dash.example.lan'$rest}")
+}
+
+fn problem(raw: str) -> Option<BadEntry> {
+    try { let _ = decode(raw)?; .None } catch { e => .Some(e) }
+}
+
+/// The services of an entry as text: name, links, patterns, state.
+fn shown_services(services: str) -> str {
+    let entry = decode(with_fields(json(",'services':$services"))) ?? return "dropped"
+    let list = entry.content.services ?? return "none"
+    std.text.join(["${s.name} ${std.text.join(s.urls, ",")} ${std.text.join(s.patterns, ",")} ${s.state}" for s in list], "\n")
+}
+
+// From spec §4.2: the fields.
+
+test "an entry with everything" {
+    let raw = with_fields(json(",'name':'server-a','services':[$GALLERY],'truncated':true"))
+    let entry = decode(raw)?
+    assert entry.raw == raw
+    assert entry.id == ID_A
+    assert entry.time == 5
+    assert entry.content == Content {
+        name: .Some("server-a"),
+        url: "http://dash.example.lan",
+        services: .Some([hereabouts.docker.Service { name: "gallery", urls: ["http://gallery.example.lan"], state: "healthy" }]),
+        truncated: true,
+    }
+}
+
+test "an entry needs only id, time and url" {
+    let entry = decode(with_fields(""))?
+    assert entry.content == Content { name: .None, url: "http://dash.example.lan", services: .None, truncated: false }
+}
+
+test "an id has 32 lowercase hexadecimal digits" {
+    assert is_id("0123456789abcdef0123456789abcdef")
+    let bad = [
+        "", "0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0",
+        "0123456789ABCDEF0123456789abcdef", "0123456789abcdeg0123456789abcdef", " 123456789abcdef0123456789abcdef",
+    ]
+    for id in bad {
+        assert !is_id(id)
+        assert problem(json("{'id':'$id','time':5,'url':'http://dash.example.lan'}")) == .Some(.Id)
+    }
+    assert problem(r#"{"time":5,"url":"http://dash.example.lan"}"#) == .Some(.Id)
+    assert problem(r#"{"id":7,"time":5,"url":"http://dash.example.lan"}"#) == .Some(.Id)
+}
+
+test "a time is a whole number up to 2^53" {
+    for time in ["0", "1798459200000", "9007199254740992"] {
+        assert problem(json("{'id':'$ID_A','time':$time,'url':'http://dash.example.lan'}")) == .None
+    }
+    // The last ones are 2^53 + 1, 2^64 - 1 and 2^64.
+    let bad = ["-1", "1.5", "1e3", "\"5\"", "null", "9007199254740993", "18446744073709551615", "18446744073709551616"]
+    for time in bad {
+        assert problem(json("{'id':'$ID_A','time':$time,'url':'http://dash.example.lan'}")) == .Some(.Time)
+    }
+    assert problem(json("{'id':'$ID_A','url':'http://dash.example.lan'}")) == .Some(.Time)
+}
+
+test "a url is the address of a dashboard with http in front" {
+    let entry = decode(json("{'id':'$ID_A','time':5,'url':'http://Dash.example.lan:80/'}"))?
+    assert entry.content.url == "http://dash.example.lan"
+    let bad = [
+        "", "dash.example.lan", "https://dash.example.lan", "http://dash.example.lan/page", "http://dash.example.lan?a=b",
+        "http://someone@dash.example.lan", "http://*.example.lan", "http://", " http://dash.example.lan", "http://dash.example.lan ",
+    ]
+    for url in bad { assert problem(json("{'id':'$ID_A','time':5,'url':'$url'}")) == .Some(.Url) }
+    assert problem(json("{'id':'$ID_A','time':5}")) == .Some(.Url)
+    assert problem(json("{'id':'$ID_A','time':5,'url':['http://dash.example.lan']}")) == .Some(.Url)
+}
+
+test "what is not a JSON object is dropped" {
+    for raw in ["", "[]", "5", "null", "\"text\"", "{", with_fields("").concat("}"), with_fields(r#","name":}"#), with_fields(",")] {
+        assert problem(raw) == .Some(.Unreadable)
+    }
+}
+
+// From spec §3.1: handling entries.
+
+test "the raw text is kept byte for byte, with fields we do not know" {
+    let raw = r#"{ "future": 1,  "url":"http://DASH.example.lan/", "time" : 5, "id":"ID", "more":{"a":[1.50, "\u00e9\/"]} }"#
+        .replace("ID", ID_A)
+    assert decode(raw)?.raw == raw
+}
+
+test "a mistake in another field does not drop the entry" {
+    let rest = [
+        r#","name":5"#, r#","name":null"#, r#","services":"none""#, r#","services":null"#, r#","services":{"a":1}"#,
+        r#","truncated":"yes""#, r#","truncated":1"#,
+    ]
+    for one in rest {
+        let raw = with_fields(one)
+        let entry = decode(raw)?
+        assert entry.raw == raw
+        assert entry.content == decode(with_fields(""))?.content
+    }
+}
+
+test "only a bad service is left out" {
+    let bad = [
+        "5", "null", "[]", "{}",
+        r#"{"urls":["http://a.lan"],"state":"healthy"}"#,
+        r#"{"name":5,"urls":["http://a.lan"],"state":"healthy"}"#,
+        r#"{"name":"a","state":"healthy"}"#,
+        r#"{"name":"a","urls":"http://a.lan","state":"healthy"}"#,
+        r#"{"name":"a","urls":["http://a.lan"]}"#,
+        r#"{"name":"a","urls":["http://a.lan"],"state":"on fire"}"#,
+    ]
+    for one in bad {
+        std.test.assert_eq(one, shown_services("[$one,$GALLERY]"), "gallery http://gallery.example.lan  healthy")
+    }
+}
+
+test "only a bad link is left out" {
+    let bad = [
+        "5", "null", r#""""#, r#""gallery.example.lan""#, r#""javascript:alert(1)""#, r#""ftp://a.lan""#, r#""http://""#,
+        r#""http:///a""#, r#""http://a b""#, r#""http://a.lan/\n""#,
+    ]
+    for one in bad {
+        let service = json("{'name':'a','urls':[$one,'https://a.lan/b'],'state':'running'}")
+        std.test.assert_eq(one, shown_services("[$service]"), "a https://a.lan/b  running")
+    }
+}
+
+test "only a bad pattern is left out" {
+    let service = r#"{"name":"a","urls":[],"patterns":[5,"*.a.lan"],"state":"running"}"#
+    assert shown_services("[$service]") == "a  *.a.lan running"
+    assert shown_services(r#"[{"name":"a","urls":[],"patterns":5,"state":"running"}]"#) == "a   running"
+}
+
+test "every state of a service is known" {
+    for state in ["healthy", "running", "starting", "unhealthy", "stopped", "unknown"] {
+        assert shown_services(json("[{'name':'a','urls':[],'state':'$state'}]")) == "a   $state"
+    }
+}
+
+/// An entry of exactly this many bytes.
+fn entry_of(size: u64) -> str {
+    let filler = ""
+    for _ in 0..size - with_fields(r#","x":"""#).len() { filler.push("x") }
+    with_fields(json(",'x':'$filler'"))
+}
+
+test "an entry above 64 KiB is dropped, the rest is used" {
+    assert entry_of(64 * 1024).len() == 65536
+    assert problem(entry_of(64 * 1024)) == .None
+    assert problem(entry_of(64 * 1024 + 1)) == .Some(.TooLarge)
+    let all = decode_all([entry_of(65 * 1024), "5", with_fields(""), json("{'id':'$ID_A','time':5}")])
+    assert [e.raw.clone() for e in all.entries] == [with_fields("")]
+    assert all.dropped == [
+        Dropped { id: .Some(ID_A.clone()), reason: .TooLarge },
+        Dropped { id: .None, reason: .Unreadable },
+        Dropped { id: .Some(ID_A.clone()), reason: .Url },
+    ]
+}
+
+test "the size counts bytes, not characters" {
+    let filler = ""
+    for _ in 0..33 * 1024 { filler.push("é") }
+    assert problem(with_fields(json(",'x':'$filler'"))) == .Some(.TooLarge)
+}
+
+test "our own entry reads back as it was written" {
+    let service = hereabouts.docker.Service { name: "a \"b\"", urls: ["http://a.lan"], patterns: ["*.a.lan"], state: "running" }
+    let ours = write(ID_A, 5, "http://dash.example.lan", Own { name: "server-a", services: [service] })
+    assert ours.raw == r#"{"id":"ID","time":5,"name":"server-a","url":"http://dash.example.lan","services":[{"name":"a \"b\"","urls":["http://a.lan"],"patterns":["*.a.lan"],"state":"running"}]}"#.replace("ID", ID_A)
+    let cut = write(ID_A, 5, "http://dash.example.lan", Own { name: "server-a", services: [], truncated: true })
+    assert cut.raw.ends_with(r#","services":[],"truncated":true}"#)
+    for one in [ours, cut] {
+        let read = decode(one.raw)?
+        assert read.content == one.content && read.id == one.id && read.time == one.time
+    }
+}

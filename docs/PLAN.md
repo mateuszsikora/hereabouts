@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list, which nobody uses before #10. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -17,7 +17,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Image for amd64 and arm64, `healthcheck` | #6 | planned |
 | Docker events, settled list | #7 | exists |
 | File on disk, control socket, `forget` | #8 | planned |
-| Merging and availability | #9 | planned |
+| Merging and availability | #9 | exists |
 | Exchange over HTTP, `debug` | #10 | planned |
 | When and where to send | #11 | planned |
 | Page of all servers, adding an address | #12 | planned |
@@ -46,7 +46,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 
 ### 3.1 Files of the program
 
-The files of #3, #4, #5 and #7 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3, #4, #5, #7 and #9 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
@@ -60,7 +60,8 @@ The files of #3, #4, #5 and #7 exist, the rest is planned. A directory is create
 | `web/` | `servers` is the data behind the page and `GET /api/v1/servers`, `page` its HTML, `style` and `script` the two files it loads, `responses` the headers; `page_tests` covers `servers` and `page`, `script_tests.mjs` the script, `main_tests` the headers and the style; `testdata/` has the HTML that `page` and `script` must both build; later also `POST /peers` | #5, #12 |
 | `store/` | the file on disk | #8 |
 | `control/` | Unix socket and the client side of the subcommands | #8, #10 |
-| `exchange/entry`, `exchange/registry` | decoding, merging, availability | #9 |
+| `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |
+| `blood-lint.json` | allows public functions that only tests call, because nothing uses `exchange/` yet; #10 removes it | #9 |
 | `exchange/wire`, `exchange/server`, `exchange/client` | messages, endpoint, sending to one address | #10 |
 | `exchange/schedule`, `exchange/targets` | when and where to send | #11 |
 | `image/` | Dockerfile, instruction check and its allowlist | #6 |

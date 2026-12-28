@@ -1,0 +1,180 @@
+/// What one server says about itself (spec §4.2). The raw text is what counts: it is stored and
+/// passed on byte for byte, and only what this version needs is read from it (spec §3.1).
+namespace hereabouts.exchange
+
+/// 2^53, up to where every JSON library reads whole numbers exactly.
+const MAX_TIME: u64 = 9_007_199_254_740_992
+const MAX_ENTRY_BYTES: u64 = 64 * 1024
+
+struct Entry {
+    raw: str,
+    id: str,
+    /// When the owner published it, in milliseconds since 1970, by the owner's clock.
+    time: u64,
+    content: Content,
+}
+
+/// The fields whose change counts as a change of content (spec §3.6). Mistakes are left out.
+@derive(Eq, Show)
+struct Content {
+    name: Option<str>,
+    /// In the canonical form (spec §8.3).
+    url: str,
+    /// `.None` when the entry does not say.
+    services: Option<Vec<hereabouts.docker.Service>>,
+    truncated: bool,
+}
+
+/// Why an entry was dropped.
+@derive(Copy, Eq, Show)
+enum BadEntry { TooLarge, Unreadable, Id, Time, Url }
+
+/// Completes a sentence that starts with "an entry".
+fn BadEntry.text(e: BadEntry) -> str {
+    match e {
+        .TooLarge => "is larger than 64 KiB",
+        .Unreadable => "is not a JSON object",
+        .Id => "has no valid id",
+        .Time => "has no valid time",
+        .Url => "has no valid url",
+    }
+}
+
+/// `id` is there when at least that could be read.
+@derive(Eq, Show)
+struct Dropped { id: Option<str>, reason: BadEntry }
+
+struct Entries { entries: Vec<Entry>, dropped: Vec<Dropped> }
+
+@derive(std.Json) @std.Json(transparent)
+priv struct Raw { @std.Json(raw) json: str }
+
+@derive(std.Json)
+priv struct Written {
+    id: str,
+    time: u64,
+    name: str,
+    url: str,
+    services: Vec<hereabouts.docker.Service>,
+    /// `true` or left out.
+    @std.Json(omit_empty: true) truncated: Option<bool>,
+}
+
+/// Reads the entries of a message. A bad one does not stop the others.
+fn decode_all(raws: Vec<str>) -> Entries {
+    let all = Entries { entries: [], dropped: [] }
+    for raw in raws {
+        match try decode(raw) {
+            .Ok(entry) => all.entries.push(move entry),
+            .Err(reason) => all.dropped.push(Dropped { id: id_in(std.json.Cursor.new(raw)), reason }),
+        }
+    }
+    all
+}
+
+/// A change of what is refused here needs a new `protocol` number, because older servers would
+/// silently drop the new entries (spec §3.1).
+fn decode(raw: str) -> Entry fails { BadEntry } {
+    if raw.len() > MAX_ENTRY_BYTES { fail BadEntry.TooLarge }
+    // This reads all of it. A cursor would not notice a mistake behind the last field it needs.
+    let whole = std.json.decode<Raw>(raw) ?? fail BadEntry.Unreadable
+    let fields = std.json.Cursor.new(whole.json)
+    if (fields.kind() ?? .Null) != .Object { fail BadEntry.Unreadable }
+    let id = id_in(fields) ?? fail BadEntry.Id
+    let time = (try { fields.field("time")?.as_u64()? }).ok() ?? fail BadEntry.Time
+    if time > MAX_TIME { fail BadEntry.Time }
+    let url = url_in(fields) ?? fail BadEntry.Url
+    let content = Content {
+        name: text_in(fields, "name"),
+        url,
+        services: services_in(fields),
+        truncated: (try { fields.field("truncated")?.as_bool()? }).ok() ?? false,
+    }
+    Entry { raw: whole.json.clone(), id, time, content }
+}
+
+/// 32 lowercase hexadecimal digits.
+fn is_id(text: str) -> bool {
+    text.len() == 32 && std.bytes.of_str(text).all { b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+}
+
+priv fn id_in(fields: std.json.Cursor) -> Option<str> {
+    let id = text_in(fields, "id")?
+    if is_id(id) { .Some(id) } else { .None }
+}
+
+/// Typed addresses may lack `http://` and have spaces around them, entries may not (spec §4.2).
+priv fn url_in(fields: std.json.Cursor) -> Option<str> {
+    let url = text_in(fields, "url")?
+    if !url.starts_with("http://") || url.trim().len() != url.len() { return .None }
+    (try hereabouts.address.canonical(url)).ok()
+}
+
+priv fn text_in(fields: std.json.Cursor, key: str) -> Option<str> {
+    (try { fields.field(key)?.as_str()? }).ok()
+}
+
+priv fn services_in(fields: std.json.Cursor) -> Option<Vec<hereabouts.docker.Service>> {
+    let list = list_in(fields, "services")?
+    let services: Vec<hereabouts.docker.Service> = []
+    for one in list {
+        if service_in(std.json.Cursor.new(one)) is .Some(service) { services.push(service.clone()) }
+    }
+    .Some(services)
+}
+
+/// `.None` is a bad service. A bad link or pattern is only left out of a good one (spec §3.1).
+priv fn service_in(fields: std.json.Cursor) -> Option<hereabouts.docker.Service> {
+    let name = text_in(fields, "name")?
+    let state = text_in(fields, "state")?
+    if !is_state(state) { return .None }
+    let urls = [url.clone() for url in texts_in(fields, "urls")? if is_link(url)]
+    let patterns = texts_in(fields, "patterns") ?? []
+    .Some(hereabouts.docker.Service { name, urls, patterns, state })
+}
+
+/// The texts in a list. Everything else in it is left out.
+priv fn texts_in(fields: std.json.Cursor, key: str) -> Option<Vec<str>> {
+    let texts: Vec<str> = []
+    for one in list_in(fields, key)? {
+        if (try std.json.Cursor.new(one).as_str()) is .Ok(text) { texts.push(text.clone()) }
+    }
+    .Some(texts)
+}
+
+/// The elements of a list, each one as raw JSON.
+priv fn list_in(fields: std.json.Cursor, key: str) -> Option<Vec<str>> {
+    let list = (try { fields.field(key)?.decode<Vec<Raw>>()? }).ok()?
+    .Some([one.json.clone() for one in list])
+}
+
+/// The states of spec §2.2.
+priv fn is_state(text: str) -> bool {
+    match text {
+        "healthy" | "running" | "starting" | "unhealthy" | "stopped" | "unknown" => true,
+        _ => false,
+    }
+}
+
+/// Only `http` and `https` are ever links (spec §7.3). A space or a control character means that
+/// it is not a URL.
+priv fn is_link(text: str) -> bool {
+    let rest = text.strip_prefix("http://") ?? text.strip_prefix("https://") ?? return false
+    !rest.is_empty() && !rest.starts_with("/") && std.bytes.of_str(rest).all { b => b > ' ' && b != 127 }
+}
+
+/// Our own entry. The caller keeps it under the limit of 64 KiB (spec §4.4).
+priv fn write(id: str, time: u64, url: str, own: Own) -> Entry {
+    let raw = std.json.encode(Written {
+        id: id.clone(), time, url: url.clone(), name: own.name.clone(), services: own.services.clone(),
+        truncated: if own.truncated { .Some(true) } else { .None },
+    })
+    let content = Content {
+        name: .Some(own.name.clone()), url: url.clone(), services: .Some(own.services.clone()), truncated: own.truncated,
+    }
+    Entry { raw, id: id.clone(), time, content }
+}
+
+/// What our own entry says besides `id`, `time` and `url`. The services are the settled list.
+@derive(Eq, Show)
+struct Own { name: str, services: Vec<hereabouts.docker.Service>, truncated: bool = false }
