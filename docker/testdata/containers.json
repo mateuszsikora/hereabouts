@@ -1,0 +1,210 @@
+[
+    {
+        "Id": "e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701",
+        "Names": [
+            "/wiki"
+        ],
+        "Image": "busybox:stable",
+        "ImageID": "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
+            "size": 610,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "arm64v8",
+                "org.opencontainers.image.base.name": "scratch",
+                "org.opencontainers.image.created": "2026-03-18T22:39:12Z",
+                "org.opencontainers.image.revision": "b6ab7c14ba46700181395f420545aee1ab297934",
+                "org.opencontainers.image.source": "https://github.com/docker-library/busybox.git",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/busybox",
+                "org.opencontainers.image.version": "1.36.1-glibc"
+            },
+            "platform": {
+                "architecture": "arm64",
+                "os": "linux",
+                "variant": "v8"
+            }
+        },
+        "Command": "true",
+        "Created": 1798488558,
+        "Ports": [],
+        "Labels": {},
+        "State": "exited",
+        "Status": "Exited (0) Less than a second ago",
+        "HostConfig": {
+            "NetworkMode": "none"
+        },
+        "Health": {
+            "Status": "none",
+            "FailingStreak": 0
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "none": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
+                    "EndpointID": "",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "MacAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": null
+                }
+            }
+        },
+        "Mounts": []
+    },
+    {
+        "Id": "a3cf39ebbef9d9cad0643d29549a5b822170caeeb6615b88ec3bdc342a98a07c",
+        "Names": [
+            "/photos-database-1"
+        ],
+        "Image": "busybox:stable",
+        "ImageID": "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
+            "size": 610,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "arm64v8",
+                "org.opencontainers.image.base.name": "scratch",
+                "org.opencontainers.image.created": "2026-03-18T22:39:12Z",
+                "org.opencontainers.image.revision": "b6ab7c14ba46700181395f420545aee1ab297934",
+                "org.opencontainers.image.source": "https://github.com/docker-library/busybox.git",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/busybox",
+                "org.opencontainers.image.version": "1.36.1-glibc"
+            },
+            "platform": {
+                "architecture": "arm64",
+                "os": "linux",
+                "variant": "v8"
+            }
+        },
+        "Command": "sleep 3600",
+        "Created": 1798488556,
+        "Ports": [],
+        "Labels": {
+            "com.docker.compose.config-hash": "e642368243264ba01e22b1b376061f126fd5e2b2020c4458118ceb7211e15d89",
+            "com.docker.compose.container-number": "1",
+            "com.docker.compose.depends_on": "",
+            "com.docker.compose.image": "sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
+            "com.docker.compose.oneoff": "False",
+            "com.docker.compose.project": "photos",
+            "com.docker.compose.project.config_files": "-",
+            "com.docker.compose.project.working_dir": "/",
+            "com.docker.compose.service": "database",
+            "com.docker.compose.version": "5.8.1"
+        },
+        "State": "running",
+        "Status": "Up 1 second",
+        "HostConfig": {
+            "NetworkMode": "none"
+        },
+        "Health": {
+            "Status": "none",
+            "FailingStreak": 0
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "none": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
+                    "EndpointID": "8ee0b2a956d8037a36013ad92bf4c440115b35c1d00dd2b650d37df773312b1b",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "MacAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": null
+                }
+            }
+        },
+        "Mounts": []
+    },
+    {
+        "Id": "3eefe999bc4ee2ffeb924ab3879ce5dc5e5c743ac52131dd414bdda1ffbd3860",
+        "Names": [
+            "/photos-gallery-1"
+        ],
+        "Image": "busybox:stable",
+        "ImageID": "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
+            "size": 610,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "arm64v8",
+                "org.opencontainers.image.base.name": "scratch",
+                "org.opencontainers.image.created": "2026-03-18T22:39:12Z",
+                "org.opencontainers.image.revision": "b6ab7c14ba46700181395f420545aee1ab297934",
+                "org.opencontainers.image.source": "https://github.com/docker-library/busybox.git",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/busybox",
+                "org.opencontainers.image.version": "1.36.1-glibc"
+            },
+            "platform": {
+                "architecture": "arm64",
+                "os": "linux",
+                "variant": "v8"
+            }
+        },
+        "Command": "sleep 3600",
+        "Created": 1798488556,
+        "Ports": [],
+        "Labels": {
+            "com.docker.compose.config-hash": "b74f042c6f1ce95bf095e08e0016217a9be62b3ca771f87831b39d35c90a2820",
+            "com.docker.compose.container-number": "1",
+            "com.docker.compose.depends_on": "",
+            "com.docker.compose.image": "sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
+            "com.docker.compose.oneoff": "False",
+            "com.docker.compose.project": "photos",
+            "com.docker.compose.project.config_files": "-",
+            "com.docker.compose.project.working_dir": "/",
+            "com.docker.compose.service": "gallery",
+            "com.docker.compose.version": "5.8.1"
+        },
+        "State": "running",
+        "Status": "Up 1 second (healthy)",
+        "HostConfig": {
+            "NetworkMode": "none"
+        },
+        "Health": {
+            "Status": "healthy",
+            "FailingStreak": 0
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "none": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
+                    "EndpointID": "a4a9e845e83da442e8c550fe3ead4d0768681e3ed8e72474b907dd1e8f904094",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "MacAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": null
+                }
+            }
+        },
+        "Mounts": []
+    }
+]

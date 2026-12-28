@@ -1,0 +1,200 @@
+{
+    "Id": "e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701",
+    "Created": "2026-12-28T20:09:18.224556799Z",
+    "Path": "true",
+    "Args": [],
+    "State": {
+        "Status": "exited",
+        "Running": false,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 0,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-28T20:09:18.256196508Z",
+        "FinishedAt": "2026-12-28T20:09:18.327656716Z"
+    },
+    "Image": "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+    "ResolvConfPath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/resolv.conf",
+    "HostnamePath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/hostname",
+    "HostsPath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/hosts",
+    "LogPath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701-json.log",
+    "Name": "/wiki",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "",
+    "ExecIDs": null,
+    "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+            "Type": "json-file",
+            "Config": {}
+        },
+        "NetworkMode": "none",
+        "PortBindings": {},
+        "RestartPolicy": {
+            "Name": "no",
+            "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+            0,
+            0
+        ],
+        "CapAdd": null,
+        "CapDrop": null,
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": false,
+        "SecurityOpt": null,
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 0,
+        "NanoCpus": 0,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 0,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": null,
+        "Ulimits": null,
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+            "/proc/acpi",
+            "/proc/asound",
+            "/proc/interrupts",
+            "/proc/kcore",
+            "/proc/keys",
+            "/proc/latency_stats",
+            "/proc/sched_debug",
+            "/proc/scsi",
+            "/proc/timer_list",
+            "/proc/timer_stats",
+            "/sys/devices/virtual/powercap",
+            "/sys/firmware"
+        ],
+        "ReadonlyPaths": [
+            "/proc/bus",
+            "/proc/fs",
+            "/proc/irq",
+            "/proc/sys",
+            "/proc/sysrq-trigger"
+        ]
+    },
+    "Storage": {
+        "RootFS": {
+            "Snapshot": {
+                "Name": "overlayfs"
+            }
+        }
+    },
+    "Mounts": [],
+    "Config": {
+        "Hostname": "wiki",
+        "Domainname": "",
+        "User": "",
+        "AttachStdin": false,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "OpenStdin": false,
+        "StdinOnce": false,
+        "Env": [
+            "VIRTUAL_HOST=wiki.example.lan",
+            "CERT_NAME=example.lan",
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        ],
+        "Cmd": [
+            "true"
+        ],
+        "Image": "busybox:stable",
+        "Volumes": null,
+        "WorkingDir": "",
+        "Entrypoint": null,
+        "Labels": {}
+    },
+    "NetworkSettings": {
+        "SandboxID": "",
+        "SandboxKey": "",
+        "Ports": {},
+        "Networks": {
+            "none": {
+                "IPAMConfig": null,
+                "Links": null,
+                "Aliases": null,
+                "DriverOpts": null,
+                "GwPriority": 0,
+                "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
+                "EndpointID": "",
+                "Gateway": "",
+                "IPAddress": "",
+                "MacAddress": "",
+                "IPPrefixLen": 0,
+                "IPv6Gateway": "",
+                "GlobalIPv6Address": "",
+                "GlobalIPv6PrefixLen": 0,
+                "DNSNames": null
+            }
+        }
+    },
+    "ImageManifestDescriptor": {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
+        "size": 610,
+        "annotations": {
+            "com.docker.official-images.bashbrew.arch": "arm64v8",
+            "org.opencontainers.image.base.name": "scratch",
+            "org.opencontainers.image.created": "2026-03-18T22:39:12Z",
+            "org.opencontainers.image.revision": "b6ab7c14ba46700181395f420545aee1ab297934",
+            "org.opencontainers.image.source": "https://github.com/docker-library/busybox.git",
+            "org.opencontainers.image.url": "https://hub.docker.com/_/busybox",
+            "org.opencontainers.image.version": "1.36.1-glibc"
+        },
+        "platform": {
+            "architecture": "arm64",
+            "os": "linux",
+            "variant": "v8"
+        }
+    }
+}

@@ -1,0 +1,166 @@
+namespace hereabouts.docker
+
+/// What the Docker of a test answers to a request for `path`.
+struct Reply { path: str, bytes: str }
+
+fn ok(path: str, body: str) -> Reply {
+    raw(path, "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n$body")
+}
+
+fn raw(path: str, bytes: str) -> Reply { Reply { path: path.clone(), bytes: bytes.clone() } }
+
+/// Answers requests until it is cancelled. A path without a reply gets a `404`, like in Docker.
+fn serve_replies(listener: std.os.Fd, replies: Vec<Reply>)
+    needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError }
+{
+    while true {
+        let fd = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close(move fd) ?? ()
+        let request = std.bytes.Bytes.new()
+        while !request.view_of().ends_with(std.bytes.of_str("\r\n\r\n")) {
+            if std.sys.Net.recv_upto(fd, mut request, 4096)? == 0 { break }
+        }
+        let line = request.to_str() ?? ""
+        let answer = "HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container\"}"
+        for reply in replies {
+            if line.starts_with("GET ${reply.path} HTTP/1.0\r\n") { answer = reply.bytes.clone() }
+        }
+        // The client may hang up early, when an answer is too large.
+        std.sys.Net.send(fd, std.bytes.of_str(answer)) ?? ()
+    }
+}
+
+/// A directory for a socket. Not in `TMPDIR`: on macOS that path is longer than a socket may have.
+fn socket_dir() -> std.r#test.TempDir needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.new_in("/tmp", "hereabouts-")?
+}
+
+/// Runs `body` with the path of a socket on which these replies are served. Without `@inline`
+/// Blood takes `body` for the work of a parallel task, and refuses `std.sys.Unix` in it.
+@inline
+fn with_docker<T: std.Portable>(replies: Vec<Reply>, body: str -> T fails E) -> T
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, E }
+{
+    let dir = socket_dir()?
+    defer dir.close_quiet()
+    let socket = dir.join("docker.sock")?
+    let listener = std.sys.Unix.listen(socket, 8)?
+    defer std.sys.Net.close(move listener) ?? ()
+    scope {
+        let docker = fork { serve_replies(listener, replies) ?? () }
+        defer docker.cancel()
+        body(socket)?
+    }
+}
+
+fn read_error(replies: Vec<Reply>, limits: Limits) -> str
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    with_docker(replies) { socket =>
+        try { "${read(socket, limits)?.len()} containers" } catch { e => e.text() }
+    }?
+}
+
+/// The recorded answers of `docker/testdata/`.
+fn recorded() -> Vec<Reply> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Unreadable } {
+    let list = std.sys.Fs.read_text("docker/testdata/containers.json")?
+    let replies = [ok("/containers/json?all=1", list)]
+    for name in ["photos-gallery-1", "photos-database-1", "wiki"] {
+        let body = std.sys.Fs.read_text("docker/testdata/inspect-$name.json")?
+        // The IDs change with every recording, so they are not written down here.
+        for id in parse_ids(list)? {
+            if body.contains("\"Id\": \"$id\"") { replies.push(ok("/containers/$id/json", body)) }
+        }
+    }
+    replies
+}
+
+test "the recorded answers of a real Docker" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let replies = recorded()?
+        assert replies.len() == 4
+        let containers = with_docker(replies) { socket => read(socket, Limits {})? }?
+        assert containers.len() == 3
+        assert shown(containers, .Http) == "gallery |"
+            .concat(" http://photos.example.lan/albums https://gallery.example.lan/albums |  | healthy")
+            .concat("\nwiki | https://wiki.example.lan |  | stopped")
+    }
+}
+
+test "no containers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert with_docker([ok("/containers/json?all=1", "[]")]) { socket => read(socket, Limits {})?.len() }? == 0
+    }
+}
+
+test "a container that disappears is skipped" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let replies: Vec<Reply> = [
+            ok("/containers/json?all=1", r#"[{"Id":"a1"},{"Id":"b2"}]"#),
+            ok("/containers/b2/json", inspected("null", "null")),
+        ]
+        let names = with_docker(replies) { socket => [c.name.clone() for c in read(socket, Limits {})?] }?
+        assert names == ["wiki"]
+    }
+}
+
+test "answers that cannot be used" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let list = "/containers/json?all=1"
+        let not_docker = "the answer to $list is not what Docker sends"
+        assert read_error([ok(list, "<html>hunter2</html>")], Limits {})? == not_docker
+        assert read_error([raw(list, "hunter2")], Limits {})? == not_docker
+        assert read_error([raw(list, "")], Limits {})? == not_docker
+        assert read_error([ok(list, r#"[{"Id":"../x"}]"#)], Limits {})? == not_docker
+        assert read_error([raw(list, "HTTP/1.0 500 Oops\r\n\r\nhunter2")], Limits {})?
+            == "status 500 for $list"
+        assert read_error([], Limits {})? == "status 404 for $list"
+        assert read_error([ok(list, "[${" ".repeat(5000)}]")], Limits { answer_bytes: 4000 })?
+            == "the answer to $list is too large"
+
+        let one = ok(list, r#"[{"Id":"a1"}]"#)
+        assert read_error([one.clone(), ok("/containers/a1/json", "hunter2")], Limits {})?
+            == "the answer to /containers/a1/json is not what Docker sends"
+        assert read_error([one, raw("/containers/a1/json", "HTTP/1.0 500 Oops\r\n\r\n")], Limits {})?
+            == "status 500 for /containers/a1/json"
+    }
+}
+
+test "a Docker that never answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = socket_dir()?
+        defer dir.close_quiet()
+        let socket = dir.join("docker.sock")?
+        let listener = std.sys.Unix.listen(socket, 8)?
+        defer std.sys.Net.close(move listener) ?? ()
+        let began = std.sys.Clock.now()
+        assert (try read(socket, Limits { time_ms: 200 })) is .Err(.TimedOut)
+        assert std.sys.Clock.now() - began < 2_000_000_000
+    }
+}
+
+test "no Docker" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert (try read("/tmp/hereabouts-no-such.sock", Limits {})) is .Err(.NoConnection { kind: .NotFound })
+    }
+}
+
+test "reading stops with the program" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = socket_dir()?
+        defer dir.close_quiet()
+        let socket = dir.join("docker.sock")?
+        let listener = std.sys.Unix.listen(socket, 8)?
+        defer std.sys.Net.close(move listener) ?? ()
+        let result = scope {
+            let reading = fork { read(socket, Limits {})?.len() }
+            errdefer reading.cancel()
+            // Now the reader has sent its request, or is about to, and waits for an answer.
+            let accepted = std.sys.Unix.accept(listener)?
+            defer std.sys.Net.close(move accepted) ?? ()
+            std.tasks.scope_token().cancel()
+            reading.join()
+        }
+        assert result is .Err(.Cancelled)
+    }
+}

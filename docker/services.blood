@@ -1,0 +1,210 @@
+/// Containers to services (spec §2). A pure function: the same containers give the same list,
+/// in whatever order they come, because lists are compared (spec §2.5).
+namespace hereabouts.docker
+
+@derive(Eq, Show, std.Json)
+struct Service {
+    name: str,
+    /// Links.
+    urls: Vec<str>,
+    /// Addresses that cannot be a link, such as `*.example.lan`.
+    @std.Json(omit_empty: true) patterns: Vec<str> = [],
+    state: str,
+}
+
+/// The scheme of links when the container does not decide it.
+@derive(Copy, Eq, Show)
+enum Scheme { Http, Https }
+
+/// From the best to the worst: when containers are one service, the first of their states counts.
+@derive(Copy, Eq, Ord)
+priv enum State { Healthy, Running, Starting, Unhealthy, Stopped }
+
+/// `compose` says that `text` is the name of a Compose service, so it may need its project.
+@derive(Eq, Ord)
+priv struct Name { text: str, compose: bool = false, project: str = "" }
+
+/// The addresses of a container or a service, sorted and without repetitions.
+@derive(Eq)
+priv struct Addresses { urls: Vec<str>, patterns: Vec<str> }
+
+priv struct Found { addresses: Addresses, name: Name, state: State }
+
+fn services(containers: Vec<Container>, default_scheme: Scheme) -> Vec<Service> {
+    let found: Vec<Found> = []
+    for container in containers {
+        if is_ignored(container) || container.multiports { continue }
+        let addresses = addresses_of(container, default_scheme)
+        if addresses.urls.is_empty() && addresses.patterns.is_empty() { continue }
+        add(mut found, Found { addresses, name: name_of(container), state: state_of(container) })
+    }
+    let list = [Service {
+        name: shown_name(one.name, found),
+        urls: one.addresses.urls.clone(),
+        patterns: one.addresses.patterns.clone(),
+        state: one.state.text(),
+    } for one in found]
+    list.sort_by { a, b => compare(a, b) }
+    list
+}
+
+/// Names of the containers that are missing on the list because of `VIRTUAL_HOST_MULTIPORTS`.
+fn unsupported(containers: Vec<Container>) -> Vec<str> {
+    let names = [c.name.clone() for c in containers if c.multiports && !is_ignored(c)]
+    names.sort()
+    names
+}
+
+priv fn is_ignored(container: Container) -> bool { container.hide || container.dashboard }
+
+/// Containers with the same addresses are one service (spec §2.3).
+priv fn add(mut found: Vec<Found>, move new: Found) {
+    for old in mut found {
+        if old.addresses == new.addresses {
+            if new.state < old.state { old.state = new.state }
+            if new.name.is_before(old.name) { old.name = new.name.clone() }
+            return
+        }
+    }
+    found.push(move new)
+}
+
+priv fn addresses_of(container: Container, default_scheme: Scheme) -> Addresses {
+    let certified = names_in(container.letsencrypt_host)
+    let path = if container.virtual_path == "/" { "" } else { container.virtual_path.clone() }
+    let urls: Vec<str> = []
+    let patterns: Vec<str> = []
+    for host in names_in(container.virtual_host) {
+        if is_host_name(host) && is_plain_path(path) {
+            let https = if container.https_method == "nohttps" {
+                false
+            } else {
+                !container.cert_name.is_empty() || certified.contains(host) || default_scheme == .Https
+            }
+            let scheme = if https { "https" } else { "http" }
+            urls.push("$scheme://$host$path")
+        } else if path.is_empty() || path.starts_with("/") {
+            patterns.push("$host$path")
+        } else {
+            // A path such as `~^/api` would run into the name.
+            patterns.push("$host $path")
+        }
+    }
+    urls.sort()
+    urls.dedup()
+    patterns.sort()
+    patterns.dedup()
+    Addresses { urls, patterns }
+}
+
+priv fn names_in(list: str) -> Vec<str> {
+    [name.trim() for name in list.split(",") if !name.trim().is_empty()]
+}
+
+/// Wildcards, regular expressions and names with a port or a space are not host names. `_` is
+/// allowed inside, because browsers open such names and Compose makes them.
+priv fn is_host_name(name: str) -> bool {
+    let bytes = std.bytes.of_str(name)
+    let .Some(first) = bytes.get_view(0) else { return false }
+    is_letter_or_digit(first)
+        && bytes.all { b => is_letter_or_digit(b) || b == '-' || b == '.' || b == '_' }
+        && !name.contains("..")
+}
+
+/// Empty, or a path that a link can have. Everything else that nginx accepts is a rule for it to
+/// match with, such as a regular expression.
+priv fn is_plain_path(path: str) -> bool {
+    path.is_empty() || (path.starts_with("/") && std.bytes.of_str(path).all { b => is_path_byte(b) })
+}
+
+/// The characters of a path in RFC 3986, with `/` and `%`.
+priv fn is_path_byte(b: u8) -> bool {
+    is_letter_or_digit(b) || match b {
+        '/' | '%' | '-' | '.' | '_' | '~' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' | ':' | '@' => true,
+        _ => false,
+    }
+}
+
+priv fn is_letter_or_digit(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+/// Docker's state as ours (spec §2.2). A state that Docker may add one day counts as stopped.
+priv fn state_of(container: Container) -> State {
+    match container.status {
+        "running" => match container.health {
+            "healthy" => .Healthy,
+            "unhealthy" => .Unhealthy,
+            "starting" => .Starting,
+            // Without a healthcheck `Health` is missing, or its status is `none`.
+            _ => .Running,
+        },
+        "restarting" | "created" => .Starting,
+        _ => .Stopped,
+    }
+}
+
+priv fn State.text(state: State) -> str {
+    match state {
+        .Healthy => "healthy",
+        .Running => "running",
+        .Starting => "starting",
+        .Unhealthy => "unhealthy",
+        .Stopped => "stopped",
+    }
+}
+
+priv fn name_of(container: Container) -> Name {
+    if !container.given_name.is_empty() {
+        Name { text: container.given_name.clone() }
+    } else if !container.compose_service.is_empty() {
+        Name {
+            text: container.compose_service.clone(),
+            compose: true,
+            project: container.compose_project.clone(),
+        }
+    } else {
+        Name { text: container.name.clone() }
+    }
+}
+
+/// The case of A to Z decides only between names that are equal without it, so that `Wiki` does
+/// not come before `gallery` (spec §2.5).
+priv fn compare_names(a: str, b: str) -> std.Ordering {
+    let order = std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b))
+    if order == .Equal { a.cmp(b) } else { order }
+}
+
+priv fn Name.is_before(a: Name, b: Name) -> bool {
+    match compare_names(a.text, b.text) {
+        .Less => true,
+        .Greater => false,
+        .Equal => a < b,
+    }
+}
+
+/// Two services with one Compose name get their project in front. This looks at services, not at
+/// containers, so scaling adds no project (spec §2.4).
+priv fn shown_name(name: Name, all: Vec<Found>) -> str {
+    if !name.compose || name.project.is_empty() { return name.text.clone() }
+    let count: u64 = 0
+    for other in all {
+        if other.name.compose && other.name.text == name.text { count += 1 }
+    }
+    if count > 1 { "${name.project}/${name.text}" } else { name.text.clone() }
+}
+
+/// By name, then by first address. The rest decides only between services that share both.
+priv fn compare(a: Service, b: Service) -> std.Ordering {
+    let order = compare_names(a.name, b.name)
+    if order != .Equal { return order }
+    let order = first_address(a).cmp(first_address(b))
+    if order != .Equal { return order }
+    let order = a.urls.cmp(b.urls)
+    if order != .Equal { return order }
+    a.patterns.cmp(b.patterns)
+}
+
+priv fn first_address(service: Service) -> str {
+    service.urls.get(0) ?? service.patterns.get(0) ?? ""
+}

@@ -6,13 +6,13 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program starts, answers `GET /healthz` and stops cleanly on a signal. It does nothing useful yet. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program starts, answers `GET /healthz` and stops cleanly on a signal. At start it reads the containers of Docker once and logs how many services there are. There is no page yet. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
 | Documents, rules, `create-pr` skill, scripts, hook | #2 | exists |
 | Program skeleton and CI | #3 | exists |
-| Reading services from Docker | #4 | planned |
+| Reading services from Docker, once at start | #4 | exists |
 | Page of one server, configuration, canonical address | #5 | planned |
 | Image for amd64 and arm64, `healthcheck` | #6 | planned |
 | Docker events, settled list | #7 | planned |
@@ -46,16 +46,16 @@ The program starts, answers `GET /healthz` and stops cleanly on a signal. It doe
 
 ### 3.1 Files of the program
 
-The files of #3 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 and #4 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
 | `package.blood`, `package.lock` | package and pinned toolchain | #3 |
-| `main.blood` | wiring only: starts the server and stops it on a signal; later also reads the environment, starts the tasks, subcommands | #3 |
-| `main_tests.blood` | tests of the routes, without a socket. Every module has its tests next to it, in `<module>_tests.blood` | #3 |
+| `main.blood` | wiring only: starts the server and stops it on a signal, reads Docker once and logs the number of services; later also reads the environment, starts the tasks, subcommands | #3 |
+| `main_tests.blood` | tests of the routes, without a socket, and of the log. Every module has its tests next to it, in `<module>_tests.blood` | #3 |
 | `config.blood` | reads and checks the environment, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 or #9, whichever comes first |
-| `docker/` | `client`, `parse`, `services`; `testdata/` with recorded answers | #4 |
+| `docker/` | `client` talks to the socket, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
 | `docker/events`, `docker/settle` | event stream; current and settled list | #7 |
 | `web/` | page, style, script, `GET /api/v1/servers`, `POST /peers` | #5, #12 |
 | `store/` | the file on disk | #8 |
@@ -74,14 +74,14 @@ These exist: `docs/`, `scripts/` with its tests, `.githooks/`, `.github/` with t
 
 ### 4.1 Server and tasks
 
-This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals and the worker pool exist; no route uses the pool yet.
+This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and one reading of Docker at start exist; no route uses the pool yet.
 
 - `http.BoundServer.run_on_signals` runs one poll loop. The fast routes, such as `/` and `/api/v1/exchange`, are answered on it from memory. They are an `http.App` layer, which `http.Exchange.FromApp` turns into the `http.Exchange` that the server needs; `http.Call.Loopback` tests an `http.App` without a socket.
 - A route that waits, such as `POST /peers`, has `http.BodyPlan.Worker` and runs in an `http.WorkerPool`, through `http.WorkerLane.FromPool`.
 - `/api/v1/exchange` stays off the pool, so that waiting handlers cannot starve it.
 - Background work is `fork`ed in the same `scope`: following Docker, sending, and the control socket as a second server.
 - A round of requests runs in parallel with `http.Client.execute_all` and the reactor client, with `allow_http` and `allow_private_ips` switched on.
-- Docker is read through a small HTTP client of our own over the Unix socket, because `http.Client` cannot use one.
+- Docker is read through a small HTTP client of our own over the Unix socket, because `http.Client` cannot use one. One reading takes 5 seconds at most, all its requests together, and one answer has 8 MiB at most. It runs next to the server, so a slow Docker does not delay the start.
 
 ### 4.2 Pure modules
 
@@ -106,10 +106,11 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | `python3 -m unittest discover -s scripts/tests` | the scripts and the hook | exists |
 | `scripts/check-private.sh` | private names in the working tree; the hook does the same for commits | exists |
 | `blood check`, `blood lint`, `blood test` | the program | exists |
+| `docker/testdata/record.sh` | nothing by itself: it records the answers of the newest Docker for the tests, before every release | exists |
 
 ### 5.2 CI
 
-One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. #6 adds the images and #13 the scenarios.
+One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. #6 adds the images and #13 the scenarios.
 
 ### 5.3 Old processors
 

@@ -39,7 +39,7 @@ When two issues contradict each other, or a rule turns out to be wrong or imposs
 
 ## Lessons
 
-All but the ones about zsh and `SIGINT` come from the trial in #1.
+All but the ones about zsh, `SIGINT` and the path of a socket come from the trial in #1.
 
 - **Never wait inside a handler on the poll loop.** Symptom: a handler that calls its own server times out, and every page waits. Cause: `http.serve` runs handlers on the poll loop. Instead: `BodyPlan.Worker` with a `WorkerPool`, and keep `/api/v1/exchange` off the pool, so that waiting handlers cannot starve it.
 - **Install the GCC of the target before cross-building.** Symptom: `unable to find library -lgcc_eh`, `cannot open crtend.o`. Cause: the musl sysroot is not enough, Clang also needs libgcc of the target. Instead: install `gcc-aarch64-linux-gnu` or `gcc-x86-64-linux-gnu`.
@@ -50,3 +50,4 @@ All but the ones about zsh and `SIGINT` come from the trial in #1.
 - **Write `${sha}:refs/…` with braces.** Symptom: `src refspec …efs/heads/main does not match any`. Cause: zsh reads `:r` after a variable as a modifier, also inside quotes. Instead: `git push origin "${sha}:refs/heads/main"`.
 - **Connect to `/events` first, then read the full list.** Symptom: events are lost around a reconnect. Cause: the stream does not replay. Instead: this order, after every connection.
 - **Stop `blood run` in a script with `SIGTERM`, not `SIGINT`.** Symptom: after `blood run &`, `kill -INT` does nothing and the script waits forever. Cause: a script starts background jobs with `SIGINT` ignored, and `blood run` keeps it that way, so the signal never reaches the program. The program itself does stop on `SIGINT` there. Instead: `kill -TERM`, or build the binary and start that.
+- **Put the Unix socket of a test in `/tmp`, not in `TMPDIR`.** Symptom: `std.sys.Unix.listen` fails in a `TempDir.new()` on macOS, but not on Linux. Cause: the path of a socket has 104 bytes at most there, and `TMPDIR` alone takes about half of it. Instead: `TempDir.new_in("/tmp", "hereabouts-")`.

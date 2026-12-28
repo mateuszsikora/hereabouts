@@ -1,0 +1,59 @@
+namespace hereabouts.docker
+
+/// An answer to an inspect call with this `Env` and `Labels`, as JSON.
+fn inspected(env: str, labels: str) -> str {
+    "{\"Name\":\"/wiki\",\"State\":{\"Status\":\"running\"},\"Config\":{\"Env\":$env,\"Labels\":$labels}}"
+}
+
+test "every variable that counts is read, and no other" {
+    let json = inspected(
+        r#"["VIRTUAL_HOST= a.lan,b.lan ","VIRTUAL_PATH=/x=y","LETSENCRYPT_HOST=a.lan","CERT_NAME=lan",
+            "HTTPS_METHOD=nohttps","VIRTUAL_PROTO=https","POSTGRES_PASSWORD=hunter2","MY_VIRTUAL_HOST=no","ODD"]"#,
+        "{}",
+    )
+    assert parse_container(json)? == Container {
+        name: "wiki", status: "running", virtual_host: "a.lan,b.lan", virtual_path: "/x=y",
+        letsencrypt_host: "a.lan", cert_name: "lan", https_method: "nohttps",
+    }
+}
+
+test "VIRTUAL_HOST_MULTIPORTS counts even when it is empty" {
+    assert parse_container(inspected(r#"["VIRTUAL_HOST_MULTIPORTS="]"#, "null"))?.multiports
+    assert !parse_container(inspected(r#"["VIRTUAL_HOST_MULTIPORTS"]"#, "null"))?.multiports
+}
+
+test "every label that counts is read" {
+    let json = inspected("[]", r#"{"hereabouts.hide":"true","hereabouts.dashboard":"true","hereabouts.name":"Wiki",
+        "com.docker.compose.service":"web","com.docker.compose.project":"docs","other":"x"}"#)
+    assert parse_container(json)? == Container {
+        name: "wiki", status: "running", hide: true, dashboard: true, given_name: "Wiki",
+        compose_service: "web", compose_project: "docs",
+    }
+    let off = inspected("[]", r#"{"hereabouts.hide":"false","hereabouts.dashboard":""}"#)
+    assert parse_container(off)? == Container { name: "wiki", status: "running" }
+}
+
+test "Env, Labels and Health can be null or missing" {
+    let want = Container { name: "wiki", status: "running" }
+    assert parse_container(inspected("null", "null"))? == want
+    assert parse_container(r#"{"Name":"/wiki","State":{"Status":"running"},"Config":{}}"#)? == want
+    assert parse_container(r#"{"Name":"/wiki","State":{"Status":"running","Health":null},"Config":{}}"#)? == want
+}
+
+test "health is read" {
+    let json = r#"{"Name":"/wiki","State":{"Status":"running","Health":{"Status":"starting","Log":null}},"Config":{}}"#
+    assert parse_container(json)?.health == "starting"
+}
+
+test "an answer that is not the right JSON" {
+    let deep = ""
+    for _ in 0..100_000 { deep.push("[") }
+    for json in ["", "<html>", "{}", "[]", "null", "{\"Name\":\"/wiki\"", inspected("[1]", "null"), deep.clone()] {
+        assert (try parse_container(json)) is .Err(_)
+    }
+    for json in ["", "<html>", "{}", "null", "[{}]", "[{\"Id\":1}]", deep] {
+        assert (try parse_ids(json)) is .Err(_)
+    }
+    assert parse_ids("[]")?.is_empty()
+    assert parse_ids(r#"[{"Id":"a1","Names":null},{"Id":"b2"}]"#)? == ["a1", "b2"]
+}

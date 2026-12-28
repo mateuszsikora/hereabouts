@@ -1,0 +1,107 @@
+/// The answers of Docker as containers. Only what decides about services gets out of here:
+/// the other environment variables often are passwords (spec §2.6).
+namespace hereabouts.docker
+
+/// What one container says about itself. A variable or label that is not set is empty.
+@derive(Eq)
+struct Container {
+    /// Without the leading `/`.
+    name: str = "",
+    /// `State.Status` and `State.Health.Status`, in Docker's words.
+    status: str = "",
+    health: str = "",
+    virtual_host: str = "",
+    virtual_path: str = "",
+    letsencrypt_host: str = "",
+    cert_name: str = "",
+    https_method: str = "",
+    /// `VIRTUAL_HOST_MULTIPORTS` is set. nginx-proxy lets it win even when it is empty.
+    multiports: bool = false,
+    hide: bool = false,
+    dashboard: bool = false,
+    given_name: str = "",
+    compose_service: str = "",
+    compose_project: str = "",
+}
+
+/// An answer that is not the JSON we expect. It says nothing about the content on purpose.
+@derive(Copy, Eq, Show)
+struct Unreadable {}
+
+@derive(std.Json)
+priv struct Listed {
+    @std.Json(rename: "Id") id: str,
+}
+
+@derive(std.Json)
+priv struct Inspected {
+    @std.Json(rename: "Name") name: str,
+    @std.Json(rename: "State") state: InspectedState,
+    @std.Json(rename: "Config") config: InspectedConfig,
+}
+
+@derive(std.Json)
+priv struct InspectedState {
+    @std.Json(rename: "Status") status: str,
+    @std.Json(rename: "Health") health: Option<InspectedHealth> = .None,
+}
+
+@derive(std.Json)
+priv struct InspectedHealth {
+    @std.Json(rename: "Status") status: str = "",
+}
+
+@derive(std.Json)
+priv struct InspectedConfig {
+    @std.Json(rename: "Env") env: Option<Vec<str>> = .None,
+    @std.Json(rename: "Labels") labels: Option<Map<str, str>> = .None,
+}
+
+/// The IDs in an answer to `/containers/json`.
+fn parse_ids(json: str) -> Vec<str> fails { Unreadable } {
+    let listed = std.json.decode<Vec<Listed>>(json) ?? fail Unreadable {}
+    [entry.id.clone() for entry in listed]
+}
+
+/// The container in an answer to `/containers/<id>/json`.
+fn parse_container(json: str) -> Container fails { Unreadable } {
+    let from_docker = std.json.decode<Inspected>(json) ?? fail Unreadable {}
+    let container = Container {
+        name: from_docker.name.strip_prefix("/") ?? from_docker.name.clone(),
+        status: from_docker.state.status.clone(),
+    }
+    if from_docker.state.health is .Some(health) { container.health = health.status.clone() }
+    if from_docker.config.env is .Some(env) {
+        for entry in env { read_variable(mut container, entry) }
+    }
+    if from_docker.config.labels is .Some(labels) {
+        container.hide = label(labels, "hereabouts.hide") == "true"
+        container.dashboard = label(labels, "hereabouts.dashboard") == "true"
+        container.given_name = label(labels, "hereabouts.name")
+        container.compose_service = label(labels, "com.docker.compose.service")
+        container.compose_project = label(labels, "com.docker.compose.project")
+    }
+    container
+}
+
+/// Copies one `NAME=value` of `Env` when it is a variable that counts (spec §2.1).
+priv fn read_variable(mut container: Container, entry: str) {
+    let parts = entry.split_once("=") ?? return
+    let value = parts.after.trim()
+    match parts.before {
+        "VIRTUAL_HOST" => { container.virtual_host = value },
+        "VIRTUAL_PATH" => { container.virtual_path = value },
+        "LETSENCRYPT_HOST" => { container.letsencrypt_host = value },
+        "CERT_NAME" => { container.cert_name = value },
+        "HTTPS_METHOD" => { container.https_method = value },
+        "VIRTUAL_HOST_MULTIPORTS" => { container.multiports = true },
+        _ => {},
+    }
+}
+
+priv fn label(labels: Map<str, str>, key: str) -> str {
+    match labels.get_view(key) {
+        .Some(value) => value.trim(),
+        .None => "",
+    }
+}
