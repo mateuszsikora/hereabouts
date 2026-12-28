@@ -1,0 +1,107 @@
+/// Reads the containers of this machine over Docker's Unix socket (spec §2.7). `http.Client`
+/// cannot use a Unix socket, so this is a small client of our own (PLAN §4.1).
+namespace hereabouts.docker
+
+/// How long one reading may take, all requests together, and how large one answer may be.
+@derive(Copy)
+struct Limits {
+    time_ms: i64 = 5000,
+    answer_bytes: u64 = 8_388_608,
+}
+
+/// Why the containers could not be read. No case carries text from an answer: an answer has
+/// the passwords of the containers in it (spec §2.6).
+@derive(Eq, Show)
+enum ReadError {
+    NoConnection { kind: std.sys.IoKind },
+    TimedOut,
+    /// The program is stopping. Docker is not to blame.
+    Cancelled,
+    Status { path: str, code: u64 },
+    TooLarge { path: str },
+    Unreadable { path: str },
+}
+
+fn ReadError.text(e: ReadError) -> str {
+    match e {
+        .NoConnection { kind } => "no connection ($kind)",
+        .TimedOut => "no answer in time",
+        .Cancelled => "stopped while reading",
+        .Status { path, code } => "status $code for $path",
+        .TooLarge { path } => "the answer to $path is too large",
+        .Unreadable { path } => "the answer to $path is not what Docker sends",
+    }
+}
+
+/// All containers, stopped ones too.
+fn read(socket: str, limits: Limits) -> Vec<Container>
+    needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ReadError }
+{
+    try {
+        with_timeout(std.time.millis(limits.time_ms)) { read_all(socket, limits.answer_bytes)? }
+    } catch {
+        std.tasks.Timeout { .. } => fail ReadError.TimedOut,
+        std.sys.IoError { kind, .. } if is_cancelled(kind) => fail ReadError.Cancelled,
+        std.sys.IoError { kind, .. } => fail ReadError.NoConnection { kind },
+        _ => ?,
+    }
+}
+
+// The paths have no version, so that they work with every Docker.
+priv const LIST: str = "/containers/json?all=1"
+
+priv fn read_all(socket: str, max: u64) -> Vec<Container>
+    needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, ReadError }
+{
+    let list = get(socket, LIST, max)?
+    if list.code != 200 { fail ReadError.Status { path: LIST, code: list.code } }
+    let ids = parse_ids(list.body) ?? fail ReadError.Unreadable { path: LIST }
+    let containers: Vec<Container> = []
+    for id in ids {
+        // An ID becomes part of a request, so it must not be able to change the request.
+        if !is_id(id) { fail ReadError.Unreadable { path: LIST } }
+        let path = "/containers/$id/json"
+        let answer = get(socket, path, max)?
+        // Removed since the list was made.
+        if answer.code == 404 { continue }
+        if answer.code != 200 { fail ReadError.Status { path, code: answer.code } }
+        containers.push(parse_container(answer.body) ?? fail ReadError.Unreadable { path })
+    }
+    containers
+}
+
+/// How a call on a socket ends when its scope is cancelled.
+priv fn is_cancelled(kind: std.sys.IoKind) -> bool {
+    kind is .Other { code } && code == std.os.ECANCELED
+}
+
+priv fn is_id(id: str) -> bool {
+    !id.is_empty() && std.bytes.of_str(id).all { b => is_letter_or_digit(b) }
+}
+
+priv struct Answer { code: u64, body: str }
+
+/// One request over HTTP/1.0: the body is never chunked, and it ends when Docker closes.
+priv fn get(socket: str, path: str, max: u64) -> Answer
+    needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, ReadError }
+{
+    let fd = std.sys.Unix.connect(socket)?
+    defer std.sys.Net.close(move fd) ?? ()
+    std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.0\r\nHost: docker\r\n\r\n"))?
+    let received = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut received, READ_BYTES)? > 0 {
+        if received.len() > max { fail ReadError.TooLarge { path: path.clone() } }
+    }
+    parse_answer(received) ?? fail ReadError.Unreadable { path: path.clone() }
+}
+
+priv const READ_BYTES: u64 = 64 * 1024
+
+priv fn parse_answer(received: std.bytes.Bytes) -> Answer fails { Unreadable } {
+    let text = received.to_str() ?? fail Unreadable {}
+    let parts = text.split_once("\r\n\r\n") ?? fail Unreadable {}
+    let words = parts.before.split(" ")
+    if !text.starts_with("HTTP/1.") { fail Unreadable {} }
+    let code = std.num.parse_u64(words.get(1) ?? "") ?? fail Unreadable {}
+    Answer { code, body: parts.after.clone() }
+}

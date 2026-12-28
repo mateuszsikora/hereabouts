@@ -32,3 +32,66 @@ test "the version is the one of the package" {
         assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"")
     }
 }
+
+/// The log of one reading of a Docker that answers like this.
+fn log_of(replies: Vec<docker.Reply>) -> str
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed }
+{
+    provide { std.sys.Stdio.Capture } {
+        docker.with_docker(replies) { socket => log_services(socket, docker.Limits {}) }?
+        std.sys.Stdio.Capture.stderr_text()?
+    }
+}
+
+test "the log says how many services there are" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let replies = docker.recorded()?
+        assert log_of(replies)? == "services found: 2\n"
+    }
+}
+
+test "passwords stay out of the result and of the log" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let secret = "hunter2"
+        let env = r#"["VIRTUAL_HOST=wiki.example.lan","POSTGRES_PASSWORD=hunter2"]"#
+        let good = docker.inspected(env, "{}")
+        assert good.contains(secret)
+        let list = std.json.encode(docker.services([docker.parse_container(good)?], .Http))
+        assert list.contains("wiki.example.lan")
+        assert !list.contains(secret)
+
+        // Also when the answer is broken before, at and after the password.
+        let ports = docker.inspected(r#"["VIRTUAL_HOST_MULTIPORTS=hunter2"]"#, "{}")
+        let bodies = [
+            good.clone(), ports, "$secret $good", good.replace("\"$secret", secret),
+            good.replace("$secret\"", secret), good.replace("]", ""), "$good $secret",
+        ]
+        for body in bodies {
+            let log = log_of([
+                docker.ok("/containers/json?all=1", r#"[{"Id":"a1"}]"#), docker.ok("/containers/a1/json", body),
+            ])?
+            assert !log.is_empty()
+            assert !log.contains(secret)
+        }
+    }
+}
+
+test "a container with VIRTUAL_HOST_MULTIPORTS gives one warning" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let log = log_of([
+            docker.ok("/containers/json?all=1", r#"[{"Id":"a1"}]"#),
+            docker.ok("/containers/a1/json", docker.inspected(r#"["VIRTUAL_HOST=a.lan","VIRTUAL_HOST_MULTIPORTS=x"]"#, "{}")),
+        ])?
+        assert log == "wiki is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet\nservices found: 0\n"
+    }
+}
+
+test "without Docker there is one line in the log" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture } {
+            log_services("/tmp/hereabouts-no-such.sock", docker.Limits {})
+            assert std.sys.Stdio.Capture.stderr_text()? == "cannot read Docker: no connection (No such file or directory)\n"
+        }
+    }
+}

@@ -9,6 +9,10 @@ const PORT: u16 = 8080
 /// How long open requests may take to finish after a signal (spec §9.1).
 const DRAIN_MS: u64 = 5000
 
+/// Constants until the configuration reads them from the environment (#5).
+const DOCKER_SOCKET: str = "/var/run/docker.sock"
+const DEFAULT_SCHEME: docker.Scheme = .Http
+
 /// Routes answered from memory. They run on the poll loop, so a handler here must never wait:
 /// a route that waits gets `http.BodyPlan.Worker` and an `http.WorkerHandler` (PLAN §4.1).
 layer Routes.Memory: http.App {
@@ -25,6 +29,22 @@ layer Routes.Memory: http.App {
 /// Writes one event as one line to standard error.
 fn log(event: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(event)
+}
+
+/// Reads Docker once and logs how many services there are. The program runs without Docker too,
+/// so a failure is only a line in the log (spec §7.2).
+fn log_services(socket: str, limits: docker.Limits)
+    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks }
+{
+    try {
+        let containers = docker.read(socket, limits)?
+        for name in docker.unsupported(containers) {
+            log("$name is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet")
+        }
+        log("services found: ${docker.services(containers, DEFAULT_SCHEME).len()}")
+    } catch {
+        e => if e != docker.ReadError.Cancelled { log("cannot read Docker: ${e.text()}") },
+    }
 }
 
 pub fn main() -> u8 {
@@ -53,6 +73,9 @@ pub fn main() -> u8 {
                     let workers = fork { pool.run() }
                     defer workers.join_ok()
                     defer pool.close()
+                    // Next to the server, so that a slow Docker does not delay it.
+                    let reading = fork { log_services(DOCKER_SOCKET, docker.Limits {}) }
+                    defer reading.cancel()
                     server.run_on_signals(signals)?
                 }
             }

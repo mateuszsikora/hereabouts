@@ -79,8 +79,8 @@ A service has links (`urls`) and patterns (`patterns`). A pattern is an address 
 
 - a wildcard, such as `*.example.lan` or `www.example.*`;
 - a regular expression, which starts with `~`;
-- an address whose path is a regular expression, such as `~^/api`;
-- a name with characters that do not belong in a host name.
+- an address whose path cannot be the path of a link: a regular expression such as `~^/api`, a path without `/` in front, or one with a space or another character that a URL does not allow;
+- a name that is not a host name. A host name has letters, digits, `-`, `.` and `_`, starts with a letter or a digit, and has no two dots in a row. `_` is allowed because browsers open such names and Compose makes them.
 
 ### 2.2 State
 
@@ -113,7 +113,7 @@ When a Compose name appears twice on one server (two projects with a `web`), tho
 
 ### 2.5 Order
 
-Services are sorted by name, then by first address. `urls` and `patterns` are sorted, without repetitions. The same containers always give exactly the same list, whatever order Docker returns them in, because lists are compared (§2.8).
+Services are sorted by name, then by first address. Names are compared without regard to the case of A to Z, here and in §2.3; only when they are equal that way does case decide. `urls` and `patterns` are sorted, without repetitions. The same containers always give exactly the same list, whatever order Docker returns them in, because lists are compared (§2.8).
 
 ### 2.6 Secrets
 

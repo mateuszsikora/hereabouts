@@ -1,0 +1,25 @@
+# The containers of the recorded answers. All names are invented. Used by record.sh.
+name: photos
+
+services:
+  gallery:
+    image: busybox:stable
+    command: sleep 3600
+    init: true
+    network_mode: none
+    environment:
+      VIRTUAL_HOST: gallery.example.lan, photos.example.lan
+      VIRTUAL_PATH: /albums
+      LETSENCRYPT_HOST: gallery.example.lan
+      POSTGRES_PASSWORD: hunter2
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 1s
+
+  database:
+    image: busybox:stable
+    command: sleep 3600
+    init: true
+    network_mode: none
+    environment:
+      POSTGRES_PASSWORD: hunter2

@@ -1,0 +1,299 @@
+namespace hereabouts.docker
+
+/// A running container with this `VIRTUAL_HOST`.
+fn named(name: str, virtual_host: str) -> Container {
+    Container { name: name.clone(), status: "running", virtual_host: virtual_host.clone() }
+}
+
+fn composed(project: str, service: str, number: u64, virtual_host: str) -> Container {
+    Container {
+        compose_project: project.clone(),
+        compose_service: service.clone(),
+        ..named("$project-$service-$number", virtual_host)
+    }
+}
+
+/// The list as text, one line per service, so that a test compares all of it at once.
+fn shown(containers: Vec<Container>, scheme: Scheme) -> str {
+    let lines = [
+        "${s.name} | ${std.text.join(s.urls, " ")} | ${std.text.join(s.patterns, ", ")} | ${s.state}"
+        for s in services(containers, scheme)
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// The links and patterns of one container, together.
+fn addresses(container: Container, scheme: Scheme) -> str {
+    let all: Vec<str> = []
+    for service in services([container.clone()], scheme) {
+        all.append_cloned(service.urls)
+        for pattern in service.patterns { all.push("pattern $pattern") }
+    }
+    std.text.join(all, " ")
+}
+
+struct AddressCase { why: str, container: Container, scheme: Scheme = .Http, want: str }
+
+fn address_cases() -> Vec<AddressCase> {
+    [
+        AddressCase { why: "one name", container: Container { virtual_host: "gallery.example.lan" }, want: "http://gallery.example.lan" },
+        AddressCase {
+            why: "names with spaces, and empty names",
+            container: Container { virtual_host: " b.example.lan , ,a.example.lan,, " },
+            want: "http://a.example.lan http://b.example.lan",
+        },
+        AddressCase {
+            why: "a name twice",
+            container: Container { virtual_host: "a.example.lan,b.example.lan,a.example.lan" },
+            want: "http://a.example.lan http://b.example.lan",
+        },
+        AddressCase {
+            why: "a path goes to every address",
+            container: Container { virtual_host: "a.example.lan,b.example.lan", virtual_path: "/api" },
+            want: "http://a.example.lan/api http://b.example.lan/api",
+        },
+        AddressCase {
+            why: "the path / adds nothing",
+            container: Container { virtual_host: "gallery.example.lan", virtual_path: "/" },
+            want: "http://gallery.example.lan",
+        },
+        AddressCase {
+            why: "LETSENCRYPT_HOST lists one of two names",
+            container: Container {
+                virtual_host: "a.example.lan,b.example.lan",
+                letsencrypt_host: "c.example.lan, b.example.lan",
+            },
+            want: "http://a.example.lan https://b.example.lan",
+        },
+        AddressCase {
+            why: "CERT_NAME counts for all names",
+            container: Container { virtual_host: "a.example.lan,b.example.lan", cert_name: "example.lan" },
+            want: "https://a.example.lan https://b.example.lan",
+        },
+        AddressCase {
+            why: "HTTPS_METHOD=nohttps wins over everything",
+            container: Container {
+                virtual_host: "gallery.example.lan", letsencrypt_host: "gallery.example.lan", cert_name: "example.lan", https_method: "nohttps",
+            },
+            scheme: .Https,
+            want: "http://gallery.example.lan",
+        },
+        AddressCase {
+            why: "another HTTPS_METHOD changes nothing",
+            container: Container { virtual_host: "gallery.example.lan", cert_name: "example.lan", https_method: "noredirect" },
+            want: "https://gallery.example.lan",
+        },
+        AddressCase {
+            why: "DEFAULT_SCHEME decides when nothing else does",
+            container: Container { virtual_host: "gallery.example.lan" },
+            scheme: .Https,
+            want: "https://gallery.example.lan",
+        },
+        AddressCase {
+            why: "a wildcard in front, next to a link",
+            container: Container { virtual_host: "*.example.lan,example.lan" },
+            want: "http://example.lan pattern *.example.lan",
+        },
+        AddressCase {
+            why: "a wildcard at the end, with a path",
+            container: Container { virtual_host: "www.example.*", virtual_path: "/api" },
+            want: "pattern www.example.*/api",
+        },
+        AddressCase {
+            why: "a regular expression",
+            container: Container { virtual_host: r#"~^app\d+\.example\.lan$"# },
+            want: r#"pattern ~^app\d+\.example\.lan$"#,
+        },
+        AddressCase {
+            why: "a path that is a regular expression",
+            container: Container { virtual_host: "gallery.example.lan", virtual_path: "~^/api" },
+            want: "pattern gallery.example.lan ~^/api",
+        },
+        AddressCase {
+            why: "patterns are sorted, without repetitions",
+            container: Container { virtual_host: "*.b.example.lan,*.a.example.lan,*.b.example.lan" },
+            want: "pattern *.a.example.lan pattern *.b.example.lan",
+        },
+        AddressCase { why: "a port", container: Container { virtual_host: "a.example.lan:81" }, want: "pattern a.example.lan:81" },
+        AddressCase { why: "markup", container: Container { virtual_host: "<b>.example.lan" }, want: "pattern <b>.example.lan" },
+        AddressCase { why: "a slash", container: Container { virtual_host: "a/b" }, want: "pattern a/b" },
+        AddressCase { why: "an empty label", container: Container { virtual_host: "a..lan" }, want: "pattern a..lan" },
+        AddressCase { why: "a dot in front", container: Container { virtual_host: ".example.lan" }, want: "pattern .example.lan" },
+        AddressCase { why: "nginx's name for everything", container: Container { virtual_host: "_" }, want: "pattern _" },
+        AddressCase { why: "letters outside ASCII", container: Container { virtual_host: "é.lan" }, want: "pattern é.lan" },
+        AddressCase { why: "an underscore inside", container: Container { virtual_host: "my_app.lan" }, want: "http://my_app.lan" },
+        AddressCase { why: "a path with a space", container: Container { virtual_host: "a.lan", virtual_path: "/a b" }, want: "pattern a.lan/a b" },
+        AddressCase { why: "a path without a slash", container: Container { virtual_host: "a.lan", virtual_path: "api" }, want: "pattern a.lan api" },
+        AddressCase { why: "no VIRTUAL_HOST is no service", container: Container { cert_name: "example.lan" }, want: "" },
+        AddressCase { why: "only empty names are no service", container: Container { virtual_host: " , " }, want: "" },
+    ]
+}
+
+test "addresses of one container" {
+    for case in address_cases() {
+        std.test.assert_eq(case.why, addresses(case.container, case.scheme), case.want)
+    }
+}
+
+test "every state of Docker has one of ours" {
+    let cases: Vec<(str, str, str)> = [
+        ("running", "healthy", "healthy"),
+        ("running", "unhealthy", "unhealthy"),
+        ("running", "starting", "starting"),
+        ("running", "", "running"),
+        ("running", "none", "running"),
+        ("restarting", "", "starting"),
+        ("created", "", "starting"),
+        ("paused", "", "stopped"),
+        ("exited", "", "stopped"),
+        ("dead", "", "stopped"),
+        ("removing", "", "stopped"),
+        // A container keeps its last health after it stops.
+        ("exited", "healthy", "stopped"),
+        ("restarting", "unhealthy", "starting"),
+    ]
+    for case in cases {
+        let container = Container { virtual_host: "a.lan", status: case.0.clone(), health: case.1.clone() }
+        let list = services([container], .Http)
+        assert list.len() == 1
+        for service in list { std.test.assert_eq("${case.0} ${case.1}", service.state, case.2) }
+    }
+}
+
+test "hidden containers and dashboards are ignored" {
+    let hidden = Container { hide: true, ..named("hidden", "hidden.example.lan") }
+    let dashboard = Container { dashboard: true, ..named("dashboard", "dashboard.example.lan") }
+    assert shown([hidden, dashboard, named("wiki", "wiki.example.lan")], .Http)
+        == "wiki | http://wiki.example.lan |  | running"
+}
+
+test "hidden containers are dropped before merging" {
+    let hidden = Container { hide: true, health: "healthy", ..named("a-hidden", "wiki.example.lan") }
+    assert shown([hidden, named("wiki", "wiki.example.lan")], .Http) == "wiki | http://wiki.example.lan |  | running"
+}
+
+test "a container with VIRTUAL_HOST_MULTIPORTS is reported and not shown" {
+    let ports = Container { multiports: true, ..named("ports", "ports.example.lan") }
+    let only_ports = Container { multiports: true, ..named("only-ports", "") }
+    let hidden = Container { multiports: true, hide: true, ..named("hidden", "") }
+    let all: Vec<Container> = [ports, named("wiki", "wiki.example.lan"), only_ports, hidden]
+    assert shown(all, .Http) == "wiki | http://wiki.example.lan |  | running"
+    assert unsupported(all) == ["only-ports", "ports"]
+}
+
+/// The state of containers with one address, given as Docker's status and health.
+fn merged_state(states: Vec<(str, str)>) -> str {
+    let containers = [Container { virtual_host: "a.lan", status: s.0.clone(), health: s.1.clone() } for s in states]
+    let list = services(containers, .Http)
+    if list.len() == 1 { list[0].state.clone() } else { "${list.len()} services" }
+}
+
+test "the best state counts" {
+    assert merged_state([("exited", ""), ("running", "unhealthy")]) == "unhealthy"
+    assert merged_state([("running", "unhealthy"), ("running", "starting")]) == "starting"
+    assert merged_state([("running", "starting"), ("running", "")]) == "running"
+    assert merged_state([("running", ""), ("running", "healthy")]) == "healthy"
+    assert merged_state([("running", "healthy"), ("exited", "")]) == "healthy"
+}
+
+test "a new container replaces an old one" {
+    let old = Container { status: "exited", ..named("gallery", "gallery.example.lan") }
+    let new = Container { health: "healthy", ..named("gallery-new", "gallery.example.lan") }
+    assert shown([old, new], .Http) == "gallery | http://gallery.example.lan |  | healthy"
+}
+
+test "the order of names in VIRTUAL_HOST does not matter" {
+    assert shown([named("a", "x.lan,y.lan"), named("b", "y.lan, x.lan,x.lan")], .Http)
+        == "a | http://x.lan http://y.lan |  | running"
+}
+
+test "sets that overlap only partly stay two services" {
+    assert shown([named("a", "x.lan,y.lan"), named("b", "y.lan")], .Http)
+        == "a | http://x.lan http://y.lan |  | running\nb | http://y.lan |  | running"
+}
+
+test "sets that differ only in a pattern stay two services" {
+    assert shown([named("a", "x.lan,*.x.lan"), named("b", "x.lan")], .Http)
+        == "a | http://x.lan | *.x.lan | running\nb | http://x.lan |  | running"
+}
+
+test "where the name comes from" {
+    let all = Container { given_name: "Photos", ..composed("shop", "web", 1, "a.lan") }
+    assert shown([all], .Http) == "Photos | http://a.lan |  | running"
+    assert shown([composed("shop", "web", 1, "a.lan")], .Http) == "web | http://a.lan |  | running"
+    assert shown([named("wiki", "a.lan")], .Http) == "wiki | http://a.lan |  | running"
+}
+
+test "scaling adds no project" {
+    assert shown([composed("shop", "web", 2, "a.lan"), composed("shop", "web", 1, "a.lan")], .Http)
+        == "web | http://a.lan |  | running"
+}
+
+test "two projects with one service name" {
+    let containers: Vec<Container> = [
+        composed("shop", "web", 1, "shop.lan"), composed("blog", "web", 1, "blog.lan"),
+        composed("shop", "web", 2, "shop.lan"), composed("shop", "mail", 1, "mail.lan"),
+    ]
+    assert shown(containers, .Http) == "blog/web | http://blog.lan |  | running\n"
+        .concat("mail | http://mail.lan |  | running\nshop/web | http://shop.lan |  | running")
+}
+
+test "only Compose names get a project" {
+    let given = Container { given_name: "web", ..composed("blog", "web", 1, "blog.lan") }
+    assert shown([given, named("web", "plain.lan"), composed("shop", "web", 1, "shop.lan")], .Http)
+        == "web | http://blog.lan |  | running\nweb | http://plain.lan |  | running\nweb | http://shop.lan |  | running"
+}
+
+fn same(host: str) -> Container { Container { given_name: "same", ..named("x", host) } }
+
+test "sorted by name, then by first address" {
+    assert shown([named("z", "a.lan"), same("c.lan"), same("*.b.lan"), same("d.lan,b.lan"), named("b", "z.lan")], .Http)
+        == "b | http://z.lan |  | running\nsame |  | *.b.lan | running\n"
+            .concat("same | http://b.lan http://d.lan |  | running\nsame | http://c.lan |  | running\nz | http://a.lan |  | running")
+}
+
+test "capitals do not come before small letters" {
+    let wiki = Container { given_name: "Wiki", ..named("x", "wiki.lan") }
+    assert shown([wiki, named("zoo", "zoo.lan"), named("gallery", "gallery.lan")], .Http)
+        == "gallery | http://gallery.lan |  | running\nWiki | http://wiki.lan |  | running\nzoo | http://zoo.lan |  | running"
+    // The same order picks the name of a service with several containers.
+    let merged: Vec<Container> = [named("Wiki", "a.lan"), named("gallery", "a.lan")]
+    assert shown(merged, .Http) == "gallery | http://a.lan |  | running"
+    // Names that differ only in case still have one order.
+    let twins: Vec<Container> = [named("wiki", "a.lan"), named("Wiki", "b.lan")]
+    assert shown(twins, .Http) == "Wiki | http://b.lan |  | running\nwiki | http://a.lan |  | running"
+    twins.reverse()
+    assert shown(twins, .Http) == "Wiki | http://b.lan |  | running\nwiki | http://a.lan |  | running"
+}
+
+test "another order of containers gives the same list" {
+    let containers: Vec<Container> = [
+        composed("shop", "web", 1, "a.lan"), composed("blog", "web", 1, "a.lan"),
+        composed("news", "web", 1, "b.lan"), Container { given_name: "web", ..named("x", "a.lan,b.lan") },
+        Container { given_name: "web", ..named("y", "a.lan,c.lan") }, named("web", "*.a.lan"),
+        Container { status: "exited", ..named("old", "b.lan") },
+    ]
+    let want = services(containers, .Http)
+    assert want.len() == 5
+    // Every rotation, forwards and backwards.
+    for start in 0..containers.len() {
+        let turned: Vec<Container> = []
+        for i in 0..containers.len() { turned.push(containers[(start + i) % containers.len()].clone()) }
+        assert services(turned, .Http) == want
+        turned.reverse()
+        assert services(turned, .Http) == want
+    }
+}
+
+test "no containers give no services" {
+    let none: Vec<Container> = []
+    assert services(none, .Http).is_empty()
+}
+
+test "patterns are left out of JSON when there are none" {
+    let with_both = named("wiki", "wiki.lan,*.wiki.lan")
+    assert std.json.encode(services([named("wiki", "wiki.lan")], .Http))
+        == r#"[{"name":"wiki","urls":["http://wiki.lan"],"state":"running"}]"#
+    assert std.json.encode(services([with_both], .Http))
+        == r#"[{"name":"wiki","urls":["http://wiki.lan"],"patterns":["*.wiki.lan"],"state":"running"}]"#
+}
