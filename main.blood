@@ -1,0 +1,67 @@
+/// The program: starts the server and stops it on a signal. Wiring only (PLAN §3.1).
+namespace hereabouts
+
+/// The same as `version` in `package.blood`; a test compares them.
+const VERSION: str = "0.1.0"
+
+const PORT: u16 = 8080
+
+/// How long open requests may take to finish after a signal (spec §9.1).
+const DRAIN_MS: u64 = 5000
+
+/// Routes answered from memory. They run on the poll loop, so a handler here must never wait:
+/// a route that waits gets `http.BodyPlan.Worker` and an `http.WorkerHandler` (PLAN §4.1).
+layer Routes.Memory: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/healthz", 0)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        http.Response.text(200, "ok")
+    }
+}
+
+/// Writes one event as one line to standard error.
+fn log(event: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(event)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        log("hereabouts $VERSION")
+        try {
+            // Before the port opens, so that no signal finds the program without a handler.
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+            let pool = http.WorkerPool.new(http.WorkerConfig {})?
+            defer pool.release()
+            let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+                addr: http.ANY_ADDR,
+                port: PORT,
+                drain_ms: DRAIN_MS,
+            })?
+            defer handle.release()
+            log("listening on port $PORT")
+            provide {
+                Routes.Memory, http.Exchange.FromApp,
+                // No route needs a worker yet, so nothing handles one.
+                http.WorkerHandler.None, http.WorkerLane.FromPool(pool),
+                http.SseHub.None, http.Ticker.None, http.PipeLane.None,
+            } {
+                scope {
+                    let workers = fork { pool.run() }
+                    defer workers.join_ok()
+                    defer pool.close()
+                    server.run_on_signals(signals)?
+                }
+            }
+            log("stopped")
+            0
+        } catch {
+            std.sys.IoError { path, kind } => { log("cannot serve: $path $kind"); 1 },
+            http.WorkerLimitExceeded { .. } => { log("cannot serve: too many workers"); 1 },
+            e => { log("cannot serve: $e"); 1 },
+        }
+    }
+}

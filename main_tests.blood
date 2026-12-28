@@ -1,0 +1,34 @@
+namespace hereabouts
+
+fn get(path: str) -> http.ClientResponse needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(http.ClientRequest.get("http://local$path"))?
+}
+
+test "healthz answers ok" {
+    provide { Routes.Memory, http.Call.Loopback } {
+        let answer = get("/healthz")?
+        assert answer.status == 200
+        assert answer.text()? == "ok"
+    }
+}
+
+test "an unknown path is not found" {
+    provide { Routes.Memory, http.Call.Loopback } {
+        assert get("/")?.status == 404
+        assert get("/healthz/more")?.status == 404
+    }
+}
+
+test "a known path with the wrong method names the right one" {
+    provide { Routes.Memory, http.Call.Loopback } {
+        let answer = http.Call.execute(http.ClientRequest.post("http://local/healthz"))?
+        assert answer.status == 405
+        assert answer.header("Allow") == .Some("GET, HEAD")
+    }
+}
+
+test "the version is the one of the package" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"")
+    }
+}

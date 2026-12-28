@@ -30,16 +30,16 @@ When two issues contradict each other, or a rule turns out to be wrong or imposs
 | Command | When |
 |---|---|
 | `git config core.hooksPath .githooks` | once per clone; the rest of the setup is in `CONTRIBUTING.md` |
+| `blood pkg fetch` | once per clone and after a change of `package.lock`, before the first build |
+| `blood check`, `blood lint`, `blood test` | after a change in the program |
 | `python3 scripts/check-refs.py` | after every change; it reads only files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/` or `.githooks/` |
 | `scripts/check-private.sh` | before a commit: files of the working tree |
 | `scripts/check-private.sh --stdin` | before a title, a description or a comment goes to GitHub |
 
-There is no program yet. #3 adds it, together with `blood check`, `blood lint` and `blood test` (PLAN §5.1).
-
 ## Lessons
 
-All but the one about zsh come from the trial in #1.
+All but the ones about zsh and `SIGINT` come from the trial in #1.
 
 - **Never wait inside a handler on the poll loop.** Symptom: a handler that calls its own server times out, and every page waits. Cause: `http.serve` runs handlers on the poll loop. Instead: `BodyPlan.Worker` with a `WorkerPool`, and keep `/api/v1/exchange` off the pool, so that waiting handlers cannot starve it.
 - **Install the GCC of the target before cross-building.** Symptom: `unable to find library -lgcc_eh`, `cannot open crtend.o`. Cause: the musl sysroot is not enough, Clang also needs libgcc of the target. Instead: install `gcc-aarch64-linux-gnu` or `gcc-x86-64-linux-gnu`.
@@ -49,3 +49,4 @@ All but the one about zsh come from the trial in #1.
 - **Filter Docker events by action.** Symptom: Docker is read again every few seconds on a quiet host. Cause: healthchecks send `exec_create`, `exec_start` and `exec_die` events of type `container`. Instead: react only to the actions that change the list.
 - **Write `${sha}:refs/…` with braces.** Symptom: `src refspec …efs/heads/main does not match any`. Cause: zsh reads `:r` after a variable as a modifier, also inside quotes. Instead: `git push origin "${sha}:refs/heads/main"`.
 - **Connect to `/events` first, then read the full list.** Symptom: events are lost around a reconnect. Cause: the stream does not replay. Instead: this order, after every connection.
+- **Stop `blood run` in a script with `SIGTERM`, not `SIGINT`.** Symptom: after `blood run &`, `kill -INT` does nothing and the script waits forever. Cause: a script starts background jobs with `SIGINT` ignored, and `blood run` keeps it that way, so the signal never reaches the program. The program itself does stop on `SIGINT` there. Instead: `kill -TERM`, or build the binary and start that.
