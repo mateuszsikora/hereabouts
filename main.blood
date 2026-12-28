@@ -58,7 +58,8 @@ struct Logged {
     /// There was no reading yet.
     nothing: bool = true,
     away: bool = false,
-    unsupported: Vec<str> = [],
+    /// Containers whose `VIRTUAL_HOST_MULTIPORTS` cannot be read.
+    unreadable: Vec<str> = [],
     no_name: bool = false,
 }
 
@@ -173,13 +174,13 @@ fn read_services(
     let services = docker.services(containers, default_scheme)
     let now = std.sys.Clock.now()
     own.with_mutex { mut own => { own.lists.update(services, now) } }
-    let unsupported = docker.unsupported(containers)
-    for name in unsupported {
-        if !logged.unsupported.contains(name) {
-            log("$name is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet")
+    let unreadable = docker.unreadable(containers)
+    for name in unreadable {
+        if !logged.unreadable.contains(name) {
+            log("$name is not shown: its VIRTUAL_HOST_MULTIPORTS cannot be read")
         }
     }
-    logged.unsupported = unsupported
+    logged.unreadable = unreadable
     services.len()
 }
 

@@ -15,8 +15,7 @@ struct Container {
     letsencrypt_host: str = "",
     cert_name: str = "",
     https_method: str = "",
-    /// `VIRTUAL_HOST_MULTIPORTS` is set. nginx-proxy lets it win even when it is empty.
-    multiports: bool = false,
+    multiports: Multiports = .NotSet,
     hide: bool = false,
     dashboard: bool = false,
     given_name: str = "",
@@ -24,7 +23,11 @@ struct Container {
     compose_project: str = "",
 }
 
-/// An answer that is not the JSON we expect. It says nothing about the content on purpose.
+/// `VIRTUAL_HOST_MULTIPORTS`. nginx-proxy lets it win over `VIRTUAL_HOST` even when it is empty.
+@derive(Eq)
+enum Multiports { NotSet, Unreadable, Addresses(Vec<Address>) }
+
+/// Something from Docker that is not what we expect. It says nothing about the content on purpose.
 @derive(Copy, Eq, Show)
 struct Unreadable {}
 
@@ -106,7 +109,13 @@ priv fn read_variable(mut container: Container, entry: str) {
         "LETSENCRYPT_HOST" => { container.letsencrypt_host = value },
         "CERT_NAME" => { container.cert_name = value },
         "HTTPS_METHOD" => { container.https_method = value },
-        "VIRTUAL_HOST_MULTIPORTS" => { container.multiports = true },
+        // Not trimmed: spaces in front of the first line say how deep the others are.
+        "VIRTUAL_HOST_MULTIPORTS" => {
+            container.multiports = match (try addresses_in(parts.after)) {
+                .Ok(addresses) => .Addresses(addresses),
+                .Err(_) => .Unreadable,
+            }
+        },
         _ => {},
     }
 }

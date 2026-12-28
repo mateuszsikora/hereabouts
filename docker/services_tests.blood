@@ -172,13 +172,45 @@ test "hidden containers are dropped before merging" {
     assert shown([hidden, named("wiki", "wiki.example.lan")], .Http) == "wiki | http://wiki.example.lan |  | running"
 }
 
-test "a container with VIRTUAL_HOST_MULTIPORTS is reported and not shown" {
-    let ports = Container { multiports: true, ..named("ports", "ports.example.lan") }
-    let only_ports = Container { multiports: true, ..named("only-ports", "") }
-    let hidden = Container { multiports: true, hide: true, ..named("hidden", "") }
+/// A container with this `VIRTUAL_HOST_MULTIPORTS`, and with variables that it replaces.
+fn multiported(name: str, value: str) -> Container fails { Unreadable } {
+    Container {
+        multiports: .Addresses(addresses_in(value)?), virtual_path: "/ignored",
+        ..named(name, "ignored.example.lan")
+    }
+}
+
+test "VIRTUAL_HOST_MULTIPORTS replaces VIRTUAL_HOST and VIRTUAL_PATH" {
+    let value = "www.example.lan:\nservice.example.lan:\n  /: {port: 8000}\n  /admin: {port: 9000, dest: /}"
+    assert shown([multiported("ports", value)?], .Http)
+        == "ports | http://service.example.lan http://service.example.lan/admin http://www.example.lan |  | running"
+    let nothing = multiported("ports", "www.example.lan:\n  external_http_port: 81")?
+    assert shown([nothing.clone()], .Http) == ""
+    assert unreadable([nothing]).is_empty()
+}
+
+test "the scheme and the patterns of VIRTUAL_HOST_MULTIPORTS follow the same rules" {
+    let value = "a.lan:\n  /x:\n  ~^/y:\nb.lan:\n\"*.lan\":\n  /z:"
+    let ports = multiported("ports", value)?
+    assert addresses(Container { letsencrypt_host: "b.lan", ..ports.clone() }, .Http)
+        == "http://a.lan/x https://b.lan pattern *.lan/z pattern a.lan ~^/y"
+    assert addresses(Container { cert_name: "lan", https_method: "nohttps", ..ports.clone() }, .Https)
+        == "http://a.lan/x http://b.lan pattern *.lan/z pattern a.lan ~^/y"
+    assert addresses(ports, .Https) == "https://a.lan/x https://b.lan pattern *.lan/z pattern a.lan ~^/y"
+}
+
+test "the same addresses from both variables are one service" {
+    assert shown([multiported("new", "b.lan:\na.lan: {/: }")?, named("old", "a.lan,b.lan")], .Http)
+        == "new | http://a.lan http://b.lan |  | running"
+}
+
+test "a container with a VIRTUAL_HOST_MULTIPORTS that cannot be read is reported and not shown" {
+    let ports = Container { multiports: .Unreadable, ..named("ports", "ports.example.lan") }
+    let only_ports = Container { multiports: .Unreadable, ..named("only-ports", "") }
+    let hidden = Container { multiports: .Unreadable, hide: true, ..named("hidden", "") }
     let all: Vec<Container> = [ports, named("wiki", "wiki.example.lan"), only_ports, hidden]
     assert shown(all, .Http) == "wiki | http://wiki.example.lan |  | running"
-    assert unsupported(all) == ["only-ports", "ports"]
+    assert unreadable(all) == ["only-ports", "ports"]
 }
 
 /// The state of containers with one address, given as Docker's status and health.

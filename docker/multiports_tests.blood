@@ -1,0 +1,263 @@
+namespace hereabouts.docker
+
+/// The addresses in a value, one after another, or `unreadable`.
+fn read_as(variable: str) -> str {
+    match (try addresses_in(variable)) {
+        .Ok(addresses) => std.text.join(["${a.host}${a.path}" for a in addresses], " "),
+        .Err(_) => "unreadable",
+    }
+}
+
+struct MultiportsCase { why: str, value: str, want: str }
+
+/// The examples of the nginx-proxy documentation, 1.11.9: "Multiple ports" has the first two, each
+/// with its JSON, and "Per-container external ports" the third, whose JSON is ours.
+fn documented() -> Vec<MultiportsCase> {
+    let hostnames = "www.example.org service1.example.org/ service2.example.org/"
+    let paths = "www.example.org/ www.example.org/service1 www.example.org/service2"
+    let ports = "example.org/ example.org/path matrix.example.org/"
+    [
+        MultiportsCase { why: "different hostnames", want: hostnames.clone(), value: r#"www.example.org:
+service1.example.org:
+  "/":
+    port: 8000
+service2.example.org:
+  "/":
+    port: 9000"# },
+        MultiportsCase { why: "different hostnames as JSON", want: hostnames, value: r#"{
+  "www.example.org": {},
+  "service1.example.org": { "/": { "port": 8000, "dest": "" } },
+  "service2.example.org": { "/": { "port": 9000, "dest": "" } }
+}"# },
+        MultiportsCase { why: "different paths", want: paths.clone(), value: r#"www.example.org:
+  "/":
+  "/service1":
+    port: 8000
+    dest: "/"
+  "/service2":
+    port: 9443
+    proto: "https"
+    dest: "/""# },
+        MultiportsCase { why: "different paths as JSON", want: paths, value: r#"{
+  "www.example.org": {
+    "/": {},
+    "/service1": { "port": 8000, "dest": "/" },
+    "/service2": { "port": 9443, "proto": "https", "dest": "/" }
+  }
+}"# },
+        MultiportsCase { why: "external ports", want: ports.clone(), value: r#"example.org:
+  external_https_port: 8448
+  "/":
+    port: 8448
+  "/path":
+    port: 80
+matrix.example.org:
+  "/":
+    port: 8080"# },
+        MultiportsCase { why: "external ports as JSON", want: ports, value: r#"{
+  "example.org": { "external_https_port": 8448, "/": { "port": 8448 }, "/path": { "port": 80 } },
+  "matrix.example.org": { "/": { "port": 8080 } }
+}"# },
+    ]
+}
+
+fn assert_all(cases: Vec<MultiportsCase>) needs { std.test.Asserts } {
+    for case in cases { std.test.assert_eq(case.why, read_as(case.value), case.want) }
+}
+
+test "the examples of the nginx-proxy documentation" { assert_all(documented()) }
+
+// What nginx-proxy does with these was tried with nginx-proxy 1.11.9.
+test "hosts and paths" {
+    assert_all([
+        MultiportsCase { why: "hosts without paths", value: "a.lan:\nb.lan: {}\nc.lan: null\nd.lan: ~\ne.lan: \"\"\nf.lan: []", want: "a.lan b.lan c.lan d.lan e.lan f.lan" },
+        MultiportsCase { why: "a path without settings", value: "a.lan:\n  /v:\n  /w: {}\n  /x: \"\"\n  /y: []\n  /z: null", want: "a.lan/v a.lan/w a.lan/x a.lan/y a.lan/z" },
+        MultiportsCase { why: "a regular expression as a path", value: "a.lan:\n  ~^/(x|y): {port: 1}", want: "a.lan~^/(x|y)" },
+        MultiportsCase { why: "a regular expression as a host", value: r#"~^app\d+\.lan$:"#, want: r#"~^app\d+\.lan$"# },
+        MultiportsCase { why: "a wildcard", value: "\"*.a.lan\":\n'www.a.*':", want: "*.a.lan www.a.*" },
+        MultiportsCase { why: "an external port next to a path", value: "a.lan:\n  external_http_port: 81\n  external_https_port: 444\n  /x:", want: "a.lan/x" },
+        MultiportsCase { why: "a host with only external ports has no path", value: "a.lan:\n  external_http_port: 81\nb.lan:", want: "b.lan" },
+        MultiportsCase { why: "an empty path is none", value: "a.lan:\n  \"\": {port: 1}\n  /x:", want: "a.lan/x" },
+        MultiportsCase { why: "settings of a path directly under the host", value: "a.lan:\n  port: 8000", want: "" },
+        MultiportsCase { why: "an empty host is dropped", value: "\"\":\n\" \":\na.lan:", want: "a.lan" },
+        MultiportsCase { why: "words that YAML gives another type", value: "on:\nyes:\nnull:\n1.10:\n0x1F:\ntrue:\n  /on:\n  /1:", want: "on yes null 1.10 0x1F true/on true/1" },
+        MultiportsCase { why: "spaces in front of every line", value: "  a.lan:\n    /x:\n  b.lan:\n", want: "a.lan/x b.lan" },
+        MultiportsCase { why: "lines that end as on Windows", value: "a.lan:\r\n  /x:\r\nb.lan:\r\n", want: "a.lan/x b.lan" },
+        MultiportsCase { why: "JSON with tabs", value: "{\n\t\"a.lan\": {\n\t\t\"/\": {\"port\": 1}\n\t}\n}", want: "a.lan/" },
+        MultiportsCase { why: "an alias in the settings, which nobody reads", value: "a.lan:\n  /x: &x {port: 1}\n  /y: *x", want: "a.lan/x a.lan/y" },
+        MultiportsCase { why: "a comment and the start of a document", value: "---\n# ours\na.lan:", want: "a.lan" },
+    ])
+}
+
+// Tried with nginx-proxy 1.11.9 too.
+test "aliases and merged maps" {
+    let x = "a.lan: &x\n  /a: {port: 1}\n"
+    assert_all([
+        MultiportsCase { why: "a host like another", value: "${x}b.lan: *x", want: "a.lan/a b.lan/a" },
+        MultiportsCase { why: "an alias of an empty host", value: "a.lan: &x\nb.lan: *x", want: "a.lan b.lan" },
+        MultiportsCase { why: "aliases as keys", value: "&h a.lan:\n  &p /a: {dest: &b b.lan}\n*b :\n  *p :", want: "a.lan/a b.lan/a" },
+        MultiportsCase { why: "merged, with one more path", value: "${x}b.lan:\n  <<: *x\n  /b:", want: "a.lan/a b.lan/b b.lan/a" },
+        MultiportsCase { why: "merged and written out", value: "${x}b.lan:\n  <<: *x\n  /a: {port: 2}", want: "a.lan/a b.lan/a" },
+        MultiportsCase { why: "written out and merged", value: "${x}b.lan:\n  /a: {port: 2}\n  <<: *x", want: "a.lan/a b.lan/a" },
+        MultiportsCase {
+            why: "a list of maps with a path in common",
+            value: "a.lan: &x {/a: , /c: }\nb.lan: &y {/b: , /c: }\nc.lan:\n  <<: [*x, *y, {/d: }]",
+            want: "a.lan/a a.lan/c b.lan/b b.lan/c c.lan/a c.lan/c c.lan/b c.lan/d",
+        },
+        MultiportsCase { why: "a merged map that merges", value: "${x}b.lan: &y\n  <<: *x\n  /b:\nc.lan:\n  <<: *y\n  /c:", want: "a.lan/a b.lan/b b.lan/a c.lan/c c.lan/b c.lan/a" },
+        MultiportsCase { why: "merged hosts", value: "<<: {a.lan: {/x: }, b.lan: }\nb.lan: {/y: }", want: "b.lan/y a.lan/x" },
+        MultiportsCase { why: "a merged external port", value: "a.lan: &x\n  external_http_port: 81\n  /a:\nb.lan:\n  <<: *x", want: "a.lan/a b.lan/a" },
+        MultiportsCase { why: "a merged empty map", value: "a.lan: &x {}\nb.lan: {<<: *x}", want: "a.lan b.lan" },
+        MultiportsCase { why: "the first of two documents", value: "a.lan:\n---\nb.lan:", want: "a.lan" },
+        MultiportsCase { why: "the first of two documents, with its end", value: "# ours\n---\na.lan:\n...\n---\nb.lan:", want: "a.lan" },
+    ])
+}
+
+test "a key that is there twice loses only the map around it" {
+    assert_all([
+        MultiportsCase { why: "a path", value: "a.lan:\n  /x:\n  \"/x\":\nb.lan:", want: "b.lan" },
+        MultiportsCase { why: "a setting", value: "a.lan:\n  /x: {port: 1, port: 2}\n  /y:\nb.lan:", want: "a.lan/y b.lan" },
+        MultiportsCase { why: "a setting of the only path", value: "a.lan:\n  /x: {port: 1, port: 2}", want: "a.lan" },
+        MultiportsCase { why: "two merges", value: "a.lan: &x {/a: }\nb.lan:\n  <<: *x\n  <<: *x\n  /b:", want: "a.lan/a" },
+        MultiportsCase { why: "a path in a merged map", value: "a.lan: &x {/a: , /a: }\nb.lan:\n  <<: *x\n  /b:", want: "b.lan/b" },
+        MultiportsCase { why: "a host", value: "a.lan:\na.lan:\nb.lan:", want: "unreadable" },
+        MultiportsCase { why: "a path of the only host", value: "a.lan:\n  /x:\n  /x:", want: "unreadable" },
+    ])
+}
+
+// YAML 1.2 forbids these. What nginx-proxy 1.11.9 does with each of them was tried.
+test "lines inside brackets and quotes that are not deep enough" {
+    assert_all([
+        MultiportsCase { why: "the closing brace under its line", value: "a.lan: {\n  \"/x\": {\"port\": 80}\n}\nb.lan:", want: "a.lan/x b.lan" },
+        MultiportsCase { why: "a wrapped line under its path", value: "a.lan:\n  /x: {port: 1,\n  dest: /}\n  /y:", want: "a.lan/x a.lan/y" },
+        MultiportsCase { why: "a wrapped line in front of its path", value: "a.lan:\n  /x: {port: 1,\ndest: /}\nb.lan:", want: "a.lan/x b.lan" },
+        MultiportsCase { why: "JSON with tabs behind a plain host", value: "a.lan: {\n\t\"/x\": {\n\t\t\"port\": 80,\n\t\t\"dest\": \"/\"\n\t}\n}", want: "a.lan/x" },
+        MultiportsCase { why: "a tab after text without quotes, which nginx-proxy refuses", value: "a.lan: {\n\t\"/x\": {\n\t\t\"port\": 80\n\t}\n}", want: "unreadable" },
+        MultiportsCase { why: "lines that end as on Windows", value: "a.lan: {\r\n/x: {}\r\n}\r\n", want: "a.lan/x" },
+        MultiportsCase { why: "a merged list", value: "a.lan: &x {/a: }\nb.lan:\n  <<: [\n*x,\n{/b: }\n]", want: "a.lan/a b.lan/a b.lan/b" },
+        MultiportsCase { why: "very deep", value: "a.lan:\n${"                    "}${"                    "}/x: {\n}", want: "a.lan/x" },
+        MultiportsCase { why: "a quoted text over two lines", value: "a.lan:\n  /x: {dest: \"/{\n}\"}\nb.lan:", want: "a.lan/x b.lan" },
+        MultiportsCase {
+            why: "brackets that are only text",
+            value: "# {\na.lan:\n  ~^/[a-z]{2}:\n    # [\n    dest: |\n      {\n  /y: {dest: '{',\n}\nb.lan: # {",
+            want: "a.lan~^/[a-z]{2} a.lan/y b.lan",
+        },
+    ])
+    // A bracket that nothing closes takes no other line in.
+    assert read_as("a.lan: {\nb.lan:") == "unreadable"
+    let many = "a.lan: {\n"
+    for n in 0..300 { many.push("/$n: {},\n") }
+    assert addresses_in("$many}")?.len() == 300
+    for n in 300..10_000 { many.push("/$n: {},\n") }
+    assert read_as("$many}") == "unreadable"
+}
+
+test "a value that cannot be read" {
+    let deep = ""
+    for _ in 0..50_000 { deep.push("[") }
+    let deep_maps = ""
+    for _ in 0..20_000 { deep_maps.push("{a: ") }
+    for value in [
+        "", " \n ", "# nothing", "null", "{}", "[]", "\"\"", "a.lan", "8000", "- a.lan\n- b.lan", r#"["a.lan"]"#,
+        "a.lan: 8000", "a.lan:\n  /: 80", "a.lan:\n  /:\n    port:80", "a.lan:\n  /x: [80]\nb.lan:", "\"\": {/: {port: 80}}", "a.lan: /x", "a.lan: [/x]", "a.lan:\n  - /x", "[a.lan]:", "{a: b}: ",
+        "a.lan: {", "a.lan: \"", "a.lan:\n\t/x:", "a.lan:\n  /x:\n b.lan:", "a.lan: b: c", "{\"a.lan\": {}", "%YAML", "a.lan:\u{0}",
+        // `*` without quotes is an alias, also for nginx-proxy.
+        "*.example.lan:", "*.example.lan:\na.lan:",
+        "a.lan:\nb.lan: *x", "a.lan: {<<: 5}", "a.lan: {<<: [5]}", "a.lan: {<<: }", "<<: {}",
+        "a.lan: &x\n  <<: *x", "a.lan: &x\n  <<: [*x, *x]\n  /y:", "---\n---\nb.lan:",
+        deep, "a.lan: $deep", deep_maps, "a.lan:\n  /x: $deep_maps",
+    ] {
+        std.test.assert_eq(value, read_as(value), "unreadable")
+    }
+}
+
+/// Without a limit the first three would take more memory or time than there is. The last one is a
+/// chain that a recursion would follow 2000 calls deep, and it is short enough to be read.
+test "a value with aliases stands for a limited number of addresses" {
+    let doubled = "a0.lan: &a0 {/a: , /b: }\n"
+    for n in 1..100 { doubled.push("a$n.lan: &a$n {<<: [*a${n - 1}, *a${n - 1}, *a${n - 1}]}\n") }
+    assert read_as(doubled) == "unreadable"
+
+    let wide = "a.lan: &x\n"
+    for n in 0..1000 { wide.push("  /$n:\n") }
+    assert addresses_in(wide)?.len() == 1000
+    for n in 0..5000 { wide.push("h$n.lan: *x\n") }
+    assert read_as(wide) == "unreadable"
+
+    let long_name = ""
+    while long_name.len() < 60_000 { long_name.push("a") }
+    let long = "a.lan: &x\n"
+    for n in 0..1000 { long.push("  /$n:\n") }
+    assert read_as("$long? $long_name\n: *x\n") == "unreadable"
+
+    let chain = "a.lan:\n  /l:\n    maps:\n    - &a0 {/x: }\n"
+    for n in 1..2000 { chain.push("    - &a$n {<<: *a${n - 1}}\n") }
+    chain.push("b.lan: {<<: *a1999}")
+    assert read_as(chain) == "a.lan/l b.lan/x"
+}
+
+test "a list that merges itself over and over" {
+    let list = "a.lan: &x\n  <<: ["
+    for _ in 0..20_000 { list.push("*x, ") }
+    list.push("]")
+    assert read_as(list) == "unreadable"
+}
+
+test "long values" {
+    let line = "/a: {port: 8000}\n  "
+    let value = "a.lan:\n  "
+    let count: u64 = 0
+    while count < 2000 {
+        value.push("/$count: {port: 1}\n  ")
+        count += 1
+    }
+    assert addresses_in(value)?.len() == count
+    // Short enough for Linux, and more than anybody has.
+    while value.len() + 40 < LONGEST_VARIABLE {
+        value.push("/$count: {port: 1}\n  ")
+        count += 1
+    }
+    assert read_as(value) == "unreadable"
+    while value.len() <= 1_048_576 { value.push(line) }
+    assert read_as(value) == "unreadable"
+    let words = ""
+    while words.len() <= 1_048_576 { words.push("text ") }
+    assert read_as(words) == "unreadable"
+}
+
+/// A trap in the parser would end the whole program, and here the test.
+test "damaged and random values never end the program" (seed: u64) {
+    let state = seed + 1
+    let alphabet = std.bytes.of_str("a/~:*&!<>{}[],'\"\\|%@#?- \n\t\r0é")
+    let examples = documented()
+    examples.push(MultiportsCase {
+        why: "aliases", want: "",
+        value: "a.lan: &x\n  &p /a: &s {port: 1}\nb.lan: *x\nc.lan:\n  <<: [*x, {/b: *s}]\n  *p : *s\n---\nd.lan:",
+    })
+    examples.push(MultiportsCase { why: "lines to move", want: "", value: "a.lan: {\n/x: {port: 1,\ndest: \"/\n\"}\n}\nb.lan:" })
+    for example in examples {
+        for _ in 0..40 {
+            let bytes = std.bytes.of_str(example.value)
+            for _ in 0..1 + below(mut state, 6) {
+                let at = below(mut state, bytes.len())
+                let new = alphabet.get(below(mut state, alphabet.len()))?
+                match below(mut state, 3) {
+                    0 => { let _ = std.Vec.replace(mut bytes, at, new)? },
+                    1 => { bytes.truncate(at + 1) },
+                    _ => { bytes.push(new) },
+                }
+            }
+            if (try std.text.from_utf8(bytes)) is .Ok(text) { let _ = read_as(text) }
+        }
+    }
+    for _ in 0..200 {
+        let bytes = [alphabet.get(below(mut state, alphabet.len()))? for _ in 0..below(mut state, 60)]
+        if (try std.text.from_utf8(bytes)) is .Ok(text) { let _ = read_as(text) }
+    }
+}
+
+/// A number below `limit`, always the same ones for a seed.
+fn below(mut state: u64, limit: u64) -> u64 {
+    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (state >> 33) % limit
+}

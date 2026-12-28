@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -25,7 +25,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | README and quick start | #14 | planned |
 | Published images | #15 | planned |
 | Public repository | #16 | planned |
-| `VIRTUAL_HOST_MULTIPORTS` | #17 | planned, after version 1 |
+| `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
 
 ## 2. Technology
 
@@ -46,7 +46,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 
 ### 3.1 Files of the program
 
-The files of #3, #4, #5, #7 and #9 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3, #4, #5, #7, #9 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
@@ -56,6 +56,7 @@ The files of #3, #4, #5, #7 and #9 exist, the rest is planned. A directory is cr
 | `config.blood` | checks the environment variables that `main` read, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 |
 | `docker/` | `client` talks to the socket, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
+| `docker/multiports` | turns the YAML or JSON of `VIRTUAL_HOST_MULTIPORTS` into hosts and paths, with Blood's `yaml`; it resolves aliases and `<<`, moves lines that only YAML 1.2 refuses, and limits size, depth and work | #17 |
 | `docker/events`, `docker/settle` | `events` turns the event stream into news for the task in `main` and has the times for reading and reconnecting; `settle` has the current and the settled list | #7 |
 | `web/` | `servers` is the data behind the page and `GET /api/v1/servers`, `page` its HTML, `style` and `script` the two files it loads, `responses` the headers; `page_tests` covers `servers` and `page`, `script_tests.mjs` the script, `main_tests` the headers and the style; `testdata/` has the HTML that `page` and `script` must both build; later also `POST /peers` | #5, #12 |
 | `store/` | the file on disk | #8 |
@@ -88,7 +89,7 @@ This is the shape that worked in the trial of #1. The program has had it since #
 
 ### 4.2 Pure modules
 
-Everything that decides something is a function of its parameters, without network, disk or clock: `docker/services`, `docker/settle`, `address`, `config`, `exchange/entry`, `exchange/registry`, `exchange/wire`, `exchange/schedule`, `exchange/targets`. Time is always a parameter. That is why their tests do not wait.
+Everything that decides something is a function of its parameters, without network, disk or clock: `docker/multiports`, `docker/services`, `docker/settle`, `address`, `config`, `exchange/entry`, `exchange/registry`, `exchange/wire`, `exchange/schedule`, `exchange/targets`. Time is always a parameter. That is why their tests do not wait.
 
 ### 4.3 State and clocks
 
