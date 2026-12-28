@@ -1,0 +1,138 @@
+# hereabouts: plan
+
+Version 1, 2026-12-28.
+
+How the program is built, how it is checked, in which order, and what already works. What it does is in [spec.md](spec.md); the reasons behind the larger decisions are in [ADR/](ADR/).
+
+## 1. What already works
+
+**No part of the program exists yet.** Everything in this document is planned, except the rows marked "exists". The pull request that finishes a part updates this table.
+
+| Part | Issue | State |
+|---|---|---|
+| Documents, rules, `create-pr` skill, scripts, hook | #2 | exists |
+| Program skeleton and CI | #3 | planned |
+| Reading services from Docker | #4 | planned |
+| Page of one server, configuration, canonical address | #5 | planned |
+| Image for amd64 and arm64, `healthcheck` | #6 | planned |
+| Docker events, settled list | #7 | planned |
+| File on disk, control socket, `forget` | #8 | planned |
+| Merging and availability | #9 | planned |
+| Exchange over HTTP, `debug` | #10 | planned |
+| When and where to send | #11 | planned |
+| Page of all servers, adding an address | #12 | planned |
+| Scenarios with containers | #13 | planned |
+| README and quick start | #14 | planned |
+| Published images | #15 | planned |
+| Public repository | #16 | planned |
+| `VIRTUAL_HOST_MULTIPORTS` | #17 | planned, after version 1 |
+
+## 2. Technology
+
+### 2.1 Language and toolchain
+
+- The program is written in **Blood**, toolchain **0.0.25**, pinned with `toolchain: "0.0.25"` in `package.blood`. The reasons and the costs are in [ADR 0007](ADR/0007-blood-instead-of-go.md).
+- The only dependencies are Blood's own packages, such as `http` and `html`. The page has no framework, and the scripts of the repository use only the standard library of Python and common shell tools.
+
+### 2.2 Binary and image
+
+- Targets: `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`, static.
+- Always built with `BLOOD_CPU=generic`. The default build dies on a Raspberry Pi 4 and needs AVX2 on amd64.
+- The compiler runs on the native platform and builds for both architectures. It does not run in emulation.
+- The image is `scratch` with the binary and the empty directories `/run` and `/data` (spec §9.2).
+- `HEALTHCHECK` has the exec form, `["/hereabouts", "healthcheck"]`, because there is no shell in the image, and no `--start-interval`, which older Docker versions do not know.
+
+## 3. Layout
+
+### 3.1 Files of the program
+
+All of this is planned. A directory is created by the issue that fills it, not earlier.
+
+| Path | Content | Issue |
+|---|---|---|
+| `package.blood`, `package.lock` | package and pinned toolchain | #3 |
+| `main.blood` | wiring only: reads the environment, starts the tasks, subcommands | #3 |
+| `config.blood` | reads and checks the environment, once, at start | #5 |
+| `address.blood` | canonical form of a dashboard address | #5 or #9, whichever comes first |
+| `docker/` | `client`, `parse`, `services`; `testdata/` with recorded answers | #4 |
+| `docker/events`, `docker/settle` | event stream; current and settled list | #7 |
+| `web/` | page, style, script, `GET /api/v1/servers`, `POST /peers` | #5, #12 |
+| `store/` | the file on disk | #8 |
+| `control/` | Unix socket and the client side of the subcommands | #8, #10 |
+| `exchange/entry`, `exchange/registry` | decoding, merging, availability | #9 |
+| `exchange/wire`, `exchange/server`, `exchange/client` | messages, endpoint, sending to one address | #10 |
+| `exchange/schedule`, `exchange/targets` | when and where to send | #11 |
+| `image/` | Dockerfile, instruction check and its allowlist | #6 |
+| `e2e/` | scenarios with containers | #13 |
+
+### 3.2 Files of the repository
+
+These exist: `docs/`, `scripts/` with its tests, `.githooks/`, `.claude/` and `.agents/`, `AGENTS.md`, `CONTRIBUTING.md`. What each document is for is in the table of `AGENTS.md`.
+
+## 4. Structure of the program
+
+### 4.1 Server and tasks
+
+This is the shape that worked in the trial of #1. #3 starts with it, not with a simpler one that has to be replaced later.
+
+- `http.BoundServer.run_on_signals` runs one poll loop. The fast routes, such as `/` and `/api/v1/exchange`, are answered on it from memory, in an `http.Exchange` layer.
+- A route that waits, such as `POST /peers`, has `http.BodyPlan.Worker` and runs in an `http.WorkerPool`, through `http.WorkerLane.FromPool`.
+- `/api/v1/exchange` stays off the pool, so that waiting handlers cannot starve it.
+- Background work is `fork`ed in the same `scope`: following Docker, sending, and the control socket as a second server.
+- A round of requests runs in parallel with `http.Client.execute_all` and the reactor client, with `allow_http` and `allow_private_ips` switched on.
+- Docker is read through a small HTTP client of our own over the Unix socket, because `http.Client` cannot use one.
+
+### 4.2 Pure modules
+
+Everything that decides something is a function of its parameters, without network, disk or clock: `docker/services`, `docker/settle`, `address`, `config`, `exchange/entry`, `exchange/registry`, `exchange/wire`, `exchange/schedule`, `exchange/targets`. Time is always a parameter. That is why their tests do not wait.
+
+### 4.3 State and clocks
+
+- Shared state is behind `std.sync.Shared.new_mutex`. What is needed is copied under the lock, and rendering and decoding happen outside it, so that a slow client never holds it.
+- Every wait and every age uses the monotonic clock. The wall clock is used only for our own `time` (spec §3.3).
+
+### 4.4 Data from outside
+
+A trap, such as an index out of range or an overflow, ends the whole process with status 101. So data from Docker, from other servers and from the page is read with `get`, `checked_add` and limits on size and time, never with `[]`.
+
+## 5. Verification
+
+### 5.1 Commands
+
+| Command | What it checks | State |
+|---|---|---|
+| `python3 scripts/check-refs.py` | references between documents | exists |
+| `python3 -m unittest discover -s scripts/tests` | the scripts and the hook | exists |
+| `scripts/check-private.sh` | private names in the working tree; the hook does the same for commits | exists |
+| `blood check`, `blood lint`, `blood test` | the program | planned, #3 |
+
+### 5.2 CI
+
+Planned in #3: one workflow, on pull requests and on pushes to `main`, runs every command of the table above except `check-private.sh`. The list of private terms is not there and must never be. #6 adds the images and #13 the scenarios.
+
+### 5.3 Old processors
+
+Planned in #6. Two checks are needed, because neither is enough alone:
+
+- Both binaries start in QEMU as `cortex-a53` and `Nehalem`. A build without `BLOOD_CPU=generic` has to fail there with exit code 132; otherwise the check proves nothing.
+- The binaries are disassembled, and instructions that old processors lack are allowed only in functions on a list. QEMU offers crypto instructions that a Raspberry Pi 4 does not have.
+
+### 5.4 Scenarios with containers
+
+Planned in #13: finished images in real topologies, such as chains, one-way connections, failures and clones. What the scenarios do not cover will be listed here.
+
+## 6. Milestones
+
+### 6.1 Order
+
+The milestones are the ones on GitHub.
+
+| Milestone | Issues | Result |
+|---|---|---|
+| M0: Foundation | #1, #2, #3 | language confirmed, documents, an empty program with CI |
+| M1: One server | #4, #5, #6, #7 | a usable dashboard for a single server |
+| M2: Many servers | #8, #9, #10, #11, #12, #13 | every dashboard shows the whole network, tested in real topologies |
+| M3: Release | #14, #15, #16 | documented, published, public |
+| After v1 | #17 | `VIRTUAL_HOST_MULTIPORTS` |
+
+#9 depends only on `address.blood` and can be written in parallel with #4 to #8.
