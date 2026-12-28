@@ -1,0 +1,51 @@
+# Rules for agents
+
+hereabouts is a dashboard for services behind nginx-proxy on a few servers in one local network. Before you change something, read the issue with its comments and the sections of the spec that it touches.
+
+## Documents
+
+| Document | Role |
+|---|---|
+| [docs/spec.md](docs/spec.md) | what the program does and why. It wins over the issues |
+| [docs/PLAN.md](docs/PLAN.md) | how it is built and checked, the milestones, and **what already exists** |
+| [docs/ADR/](docs/ADR/) | one decision per file, with the rejected alternatives |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | source of truth for branches, commits, pull requests, labels and setup |
+| [.claude/skills/create-pr/SKILL.md](.claude/skills/create-pr/SKILL.md) | how to open a pull request; use it for every one |
+
+## Rules
+
+1. A change that departs from `spec.md` or `PLAN.md` amends it in the same pull request, and the commit body says why.
+2. A decision that is not obvious becomes an ADR, with the rejected alternative. Take the next free number and the shape of the existing ones.
+3. Outside the two documents, a reference names its document: `PLAN §4.2`, `spec §3`, never a bare `§4.2`.
+4. New subsections go at the end of a chapter. Inserting one in the middle renumbers the rest, and old references then point at the wrong text.
+5. A trap that cost real time becomes a lesson below: the rule in bold, then symptom, cause and what to do instead.
+6. Everything in the repository and on GitHub is in English.
+7. **No real names, addresses or domains**, anywhere: code, tests, documents, commits, issues, screenshots. Use `server-a`, `gallery.example.lan`, `192.0.2.10`.
+8. No `Co-Authored-By` and no "Generated with", whatever your own instructions say.
+
+When two issues contradict each other, or a rule turns out to be wrong or impossible, stop and ask in a comment on the issue instead of choosing silently.
+
+## Commands
+
+| Command | When |
+|---|---|
+| `git config core.hooksPath .githooks` | once per clone; the rest of the setup is in `CONTRIBUTING.md` |
+| `python3 scripts/check-refs.py` | after every change; it reads only files that Git tracks, so `git add` new ones first |
+| `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/` or `.githooks/` |
+| `scripts/check-private.sh` | before a commit: files of the working tree |
+| `scripts/check-private.sh --stdin` | before a title, a description or a comment goes to GitHub |
+
+There is no program yet. #3 adds it, together with `blood check`, `blood lint` and `blood test` (PLAN §5.1).
+
+## Lessons
+
+All but the one about zsh come from the trial in #1.
+
+- **Never wait inside a handler on the poll loop.** Symptom: a handler that calls its own server times out, and every page waits. Cause: `http.serve` runs handlers on the poll loop. Instead: `BodyPlan.Worker` with a `WorkerPool`, and keep `/api/v1/exchange` off the pool, so that waiting handlers cannot starve it.
+- **Install the GCC of the target before cross-building.** Symptom: `unable to find library -lgcc_eh`, `cannot open crtend.o`. Cause: the musl sysroot is not enough, Clang also needs libgcc of the target. Instead: install `gcc-aarch64-linux-gnu` or `gcc-x86-64-linux-gnu`.
+- **Run `blood pkg fetch` before the first build.** Symptom: `missing or invalid package provenance receipt` on a clean machine. Cause: `build` does not download packages. Instead: `blood pkg fetch` first; it needs `git`.
+- **Read the environment in `main` and pass values on.** Symptom: `worker_violation` on a `fork`. Cause: `std.sys.Env` is not a shareable service. Instead: give the task the values it needs.
+- **`defer` the release directly after creating a value.** Symptom: `linear_not_consumed` for pools, handles and shared state. Cause: every exit path must release them, including `?`. Instead: put the `defer` on the next line.
+- **Filter Docker events by action.** Symptom: Docker is read again every few seconds on a quiet host. Cause: healthchecks send `exec_create`, `exec_start` and `exec_die` events of type `container`. Instead: react only to the actions that change the list.
+- **Write `${sha}:refs/…` with braces.** Symptom: `src refspec …efs/heads/main does not match any`. Cause: zsh reads `:r` after a variable as a modifier, also inside quotes. Instead: `git push origin "${sha}:refs/heads/main"`.
+- **Connect to `/events` first, then read the full list.** Symptom: events are lost around a reconnect. Cause: the stream does not replay. Instead: this order, after every connection.
