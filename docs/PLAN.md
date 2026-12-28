@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -14,7 +14,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Program skeleton and CI | #3 | exists |
 | Reading services from Docker | #4 | exists |
 | Page of one server, configuration, canonical address | #5 | exists |
-| Image for amd64 and arm64, `healthcheck` | #6 | planned |
+| Image for amd64 and arm64, `healthcheck` | #6 | exists |
 | Docker events, settled list | #7 | exists |
 | File on disk, control socket, `forget` | #8 | planned |
 | Merging and availability | #9 | exists |
@@ -39,20 +39,20 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 - Targets: `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`, static.
 - Always built with `BLOOD_CPU=generic`. The default build dies on a Raspberry Pi 4 and needs AVX2 on amd64.
 - The compiler runs on the native platform and builds for both architectures. It does not run in emulation.
-- The image is `scratch` with the binary and the empty directories `/run` and `/data` (spec §9.2).
-- `HEALTHCHECK` has the exec form, `["/hereabouts", "healthcheck"]`, because there is no shell in the image, and no `--start-interval`, which older Docker versions do not know.
+- The image is `scratch` with the binary and the empty directories `/run` and `/data` (spec §9.2). The binary has no names of functions; the one with names, from the same build, is the one that is checked (§5.3).
+- `HEALTHCHECK` has the exec form, `["/hereabouts", "healthcheck"]`, because there is no shell in the image, and no `--start-interval`, which older Docker versions do not know. So a new container becomes `healthy` only after 30 seconds, the default interval.
 
 ## 3. Layout
 
 ### 3.1 Files of the program
 
-The files of #3, #4, #5, #7, #9 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #7, #9 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
 | `package.blood`, `package.lock` | package and pinned toolchain | #3 |
-| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, follows Docker, logs what changed and moves changes that last to the settled list; later also the other tasks and the subcommands | #3 |
-| `main_tests.blood` | tests of the routes, without a socket, of following a Docker that the test plays, and of the log. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
+| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, follows Docker, logs what changed and moves changes that last to the settled list, and has the subcommand `healthcheck`; later also the other tasks and subcommands | #3 |
+| `main_tests.blood` | tests of the routes, without a socket, of following a Docker that the test plays, of the log, and of the subcommands. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
 | `config.blood` | checks the environment variables that `main` read, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 |
 | `docker/` | `client` talks to the socket, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
@@ -65,7 +65,7 @@ The files of #3, #4, #5, #7, #9 and #17 exist, the rest is planned. A directory 
 | `blood-lint.json` | allows public functions that only tests call, because nothing uses `exchange/` yet; #10 removes it | #9 |
 | `exchange/wire`, `exchange/server`, `exchange/client` | messages, endpoint, sending to one address | #10 |
 | `exchange/schedule`, `exchange/targets` | when and where to send | #11 |
-| `image/` | Dockerfile, instruction check and its allowlist | #6 |
+| `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, and `smoke-test.sh`, which starts and stops an image. The tests of the instruction check are in `scripts/tests/` | #6 |
 | `e2e/` | scenarios with containers | #13 |
 
 ### 3.2 Files of the repository
@@ -111,18 +111,23 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | `scripts/check-private.sh` | private names in the working tree; the hook does the same for commits | exists |
 | `blood check`, `blood lint`, `blood test` | the program | exists |
 | `node --test web/script_tests.mjs` | the script of the page, with a small DOM of its own | exists |
+| `docker buildx build -f image/Dockerfile --platform linux/<arch> .` | the image builds; `<arch>` is `amd64` or `arm64` | exists |
+| the same with `--target check` | no instruction that old processors lack (§5.3) | exists |
+| the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, answers, and stops with exit code 0 within 5 seconds | exists |
 | `docker/testdata/record.sh` | nothing by itself: it records the answers of the newest Docker for the tests, before every release | exists |
 
 ### 5.2 CI
 
-One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. #6 adds the images and #13 the scenarios.
+One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. #13 adds the scenarios.
 
 ### 5.3 Old processors
 
-Planned in #6. Two checks are needed, because neither is enough alone:
+Two checks are needed, because neither is enough alone. Both are targets of `image/Dockerfile`, so they run the same way in CI and on any machine with Docker:
 
-- Both binaries start in QEMU as `cortex-a53` and `Nehalem`. A build without `BLOOD_CPU=generic` has to fail there with exit code 132; otherwise the check proves nothing.
-- The binaries are disassembled, and instructions that old processors lack are allowed only in functions on a list. QEMU offers crypto instructions that a Raspberry Pi 4 does not have.
+- **`old`**: both images start in QEMU as `cortex-a53` and `Nehalem`. A build without `BLOOD_CPU=generic` has to fail there with exit code 132; otherwise the check proves nothing. `--build-arg BLOOD_CPU=` makes such a build.
+- **`check`**: the binaries are disassembled, and instructions that old processors lack are allowed only in the functions of `image/allowed-instructions.txt`, where every line says why. QEMU offers crypto instructions that a Raspberry Pi 4 does not have, so the first check does not see them.
+
+For arm64 the disassembler is told to know only ARMv8.0, and everything it cannot read counts as too new. For amd64 it cannot be told so. There the script has a list of names, and finds only what is on it.
 
 ### 5.4 Scenarios with containers
 

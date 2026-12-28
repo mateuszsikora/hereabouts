@@ -8,6 +8,7 @@ hereabouts is a dashboard for services behind nginx-proxy on a few servers in on
 |---|---|
 | [docs/spec.md](docs/spec.md) | what the program does and why. It wins over the issues |
 | [docs/PLAN.md](docs/PLAN.md) | how it is built and checked, the milestones, and **what already exists** |
+| [docs/running.md](docs/running.md) | how to run the image, and what access to Docker means |
 | [docs/ADR/](docs/ADR/) | one decision per file, with the rejected alternatives |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | source of truth for branches, commits, pull requests, labels and setup |
 | [.claude/skills/create-pr/SKILL.md](.claude/skills/create-pr/SKILL.md) | how to open a pull request; use it for every one |
@@ -34,13 +35,14 @@ When two issues contradict each other, or a rule turns out to be wrong or imposs
 | `blood check`, `blood lint`, `blood test` | after a change in the program |
 | `node --test web/script_tests.mjs` | after a change in `web/` |
 | `python3 scripts/check-refs.py` | after every change; it reads only files that Git tracks, so `git add` new ones first |
-| `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/` or `.githooks/` |
+| `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
+| the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |
 | `scripts/check-private.sh` | before a commit: files of the working tree |
 | `scripts/check-private.sh --stdin` | before a title, a description or a comment goes to GitHub |
 
 ## Lessons
 
-All but the ones about zsh, `SIGINT`, the path of a socket and the cancel in a loop come from the trial in #1.
+All but the ones about zsh, `SIGINT`, the path of a socket, the cancel in a loop and `--init` come from the trial in #1.
 
 - **Never wait inside a handler on the poll loop.** Symptom: a handler that calls its own server times out, and every page waits. Cause: `http.serve` runs handlers on the poll loop. Instead: `BodyPlan.Worker` with a `WorkerPool`, and keep `/api/v1/exchange` off the pool, so that waiting handlers cannot starve it.
 - **Install the GCC of the target before cross-building.** Symptom: `unable to find library -lgcc_eh`, `cannot open crtend.o`. Cause: the musl sysroot is not enough, Clang also needs libgcc of the target. Instead: install `gcc-aarch64-linux-gnu` or `gcc-x86-64-linux-gnu`.
@@ -53,3 +55,4 @@ All but the ones about zsh, `SIGINT`, the path of a socket and the cancel in a l
 - **Stop `blood run` in a script with `SIGTERM`, not `SIGINT`.** Symptom: after `blood run &`, `kill -INT` does nothing and the script waits forever. Cause: a script starts background jobs with `SIGINT` ignored, and `blood run` keeps it that way, so the signal never reaches the program. The program itself does stop on `SIGINT` there. Instead: `kill -TERM`, or build the binary and start that.
 - **Put the Unix socket of a test in `/tmp`, not in `TMPDIR`.** Symptom: `std.sys.Unix.listen` fails in a `TempDir.new()` on macOS, but not on Linux. Cause: the path of a socket has 104 bytes at most there, and `TMPDIR` alone takes about half of it. Instead: `TempDir.new_in("/tmp", "hereabouts-")`.
 - **Look for the cancel yourself in a loop over sockets.** Symptom: a cancelled task goes on for ever and its `scope` never ends; a test hangs, often on Linux and rarely on macOS. Cause: `accept`, `recv` and `connect` of Blood notice a cancel only after they have waited for 20 ms, so a loop whose next call is always ready sooner never notices. Instead: `while !std.tasks.scope_cancelled()`. `std.tasks.sleep` always looks.
+- **Give a container that runs QEMU `--init`.** Symptom: the program dies in QEMU, but the container goes on and only its health check fails, with exit code 132. Cause: QEMU ends itself with the signal that stopped the program, and Linux does not deliver such a signal to the first process of a container. Instead: `docker run --init`, and the container ends with 132 at once.

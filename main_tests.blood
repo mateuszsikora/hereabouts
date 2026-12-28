@@ -72,9 +72,10 @@ test "the headers of the page and the API" {
     }
 }
 
-test "the version is the one of the package" {
+test "the version is the one of the package and of the image" {
     provide { std.sys.Host } {
         assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"")
+        assert std.sys.Fs.read_text("image/Dockerfile")?.contains("org.opencontainers.image.version=\"$VERSION\"")
     }
 }
 
@@ -544,4 +545,93 @@ test "a configuration that does not work is one line in the log" {
         let bytes = std.sys.EnvMap.empty().set_bytes(b"SERVER_NAME", b"\xff")?
         assert config_of(bytes)? == (Option.None, "cannot start: SERVER_NAME is not valid UTF-8\n")
     }
+}
+
+/// Answers one request with these bytes and then holds the connection until it is cancelled.
+fn answer_once(listener: std.os.Fd, reply: str)
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled }
+{
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close(move fd) ?? ()
+    let request = std.bytes.Bytes.new()
+    while !request.view_of().ends_with(std.bytes.of_str("\r\n\r\n")) {
+        if std.sys.Net.recv_upto(fd, mut request, 4096)? == 0 { return }
+    }
+    if !(request.to_str() ?? "").starts_with("GET /healthz HTTP/1.1\r\n") { return }
+    std.sys.Net.send(fd, std.bytes.of_str(reply))?
+    while true { std.tasks.sleep(std.time.millis(10))? }
+}
+
+/// Listens on a free port of this machine.
+fn listen_locally() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let any_port = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: http.LOOPBACK }, port: 0 }
+    std.sys.Net.listen(any_port, std.sys.ListenOptions {})?
+}
+
+/// A port on which nobody listens any more.
+fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = listen_locally()?
+    defer std.sys.Net.close(move listener) ?? ()
+    std.sys.Net.local_port(listener)?
+}
+
+/// What `healthcheck` says about a server with this reply, and the log.
+fn health_of(reply: str, limit_ms: u64) -> (bool, str)
+    needs { std.sys.Net, http.Client, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed }
+{
+    let listener = listen_locally()?
+    defer std.sys.Net.close(move listener) ?? ()
+    let port = std.sys.Net.local_port(listener)?
+    provide { std.sys.Stdio.Capture } {
+        scope {
+            let server = fork { answer_once(listener, reply) ?? () }
+            defer server.cancel()
+            (is_healthy(port, limit_ms), std.sys.Stdio.Capture.stderr_text()?)
+        }
+    }
+}
+
+const PLAIN_HTTP: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+test "healthcheck says whether the server answers with 200" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        assert health_of("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", HEALTHCHECK_MS)? == (true, "")
+        let (healthy, log) = health_of("HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n", HEALTHCHECK_MS)?
+        assert !healthy
+        assert log == "not healthy: status 500\n"
+    }
+}
+
+test "healthcheck gives up on a server that hangs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        assert HEALTHCHECK_MS == 3000
+        // Silent from the start, and silent in the middle of the body.
+        for reply in ["", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no"] {
+            let timer = std.time.Timer.start()
+            let (healthy, log) = health_of(reply, 200)?
+            assert !healthy
+            assert log.starts_with("not healthy: ")
+            // It waited, so the server did hang, and it did not wait for ever.
+            assert timer.elapsed_ms() >= 200 && timer.elapsed_ms() < 2000
+        }
+    }
+}
+
+test "healthcheck without a server" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        let port = unused_port()?
+        provide { std.sys.Stdio.Capture } {
+            assert !is_healthy(port, HEALTHCHECK_MS)
+            assert std.sys.Stdio.Capture.stderr_text()?.starts_with("not healthy: ")
+        }
+    }
+}
+
+test "subcommands" {
+    let cases: Vec<(Vec<str>, Command)> = [
+        ([], .Serve), (["healthcheck"], .Healthcheck), (["forget"], .Unknown), ([""], .Unknown),
+        (["healthcheck", "more"], .Unknown),
+    ]
+    for (args, expected) in cases { assert command(args) == expected }
+    assert USAGE.contains("\n  healthcheck ")
 }
