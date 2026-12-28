@@ -4,7 +4,7 @@ This file is the source of truth for branches, commits, pull requests, labels an
 
 ## Setup
 
-You need Git, Bash and Python 3. There is no program to build yet (PLAN §1).
+You need Git, Bash and Python 3, and for the program Blood (step 4).
 
 1. **Switch the hook on**, once per clone:
 
@@ -43,6 +43,41 @@ You need Git, Bash and Python 3. There is no program to build yet (PLAN §1).
 
    By hand, `scripts/check-private.sh --optional` accepts a missing list too.
 
+4. **Install Blood 0.0.25**, the version that `package.blood` pins. It needs one of these:
+
+   - macOS 15 or newer on Apple Silicon, with the Xcode Command Line Tools;
+   - Linux with glibc 2.27 or newer and Clang 16 or newer (`apt install clang` on Ubuntu 24.04), on an Intel Haswell, an AMD Zen, an AWS Graviton2, a Raspberry Pi 5 or a newer processor.
+
+   A Raspberry Pi 4 is too old for the compiler. It can only run the finished program, built elsewhere for old processors (PLAN §2.2).
+
+   ```sh
+   curl -fsSL -o /tmp/install-blood.sh https://github.com/anomalyco/blood/raw/v0.0.25/tools/install/install.sh
+   sh /tmp/install-blood.sh --version 0.0.25
+   export PATH="$HOME/.blood/bin:$PATH"
+   ```
+
+   With another version of Blood installed, `blood toolchain install 0.0.25` is enough. Blood then switches to the pinned version by itself.
+
+5. **Download the packages**, once per clone and after every change of `package.lock`:
+
+   ```sh
+   blood pkg fetch
+   ```
+
+## Running the program
+
+```sh
+blood run
+```
+
+It listens on port 8080. In a second terminal, this answers `200` with the body `ok`:
+
+```sh
+curl -i localhost:8080/healthz
+```
+
+Ctrl-C stops it.
+
 ## Branches
 
 `<type>/<issue>-<slug>`, for example `feat/4-read-services`.
@@ -71,9 +106,12 @@ Closes #4
 
 | Command | When |
 |---|---|
+| `blood check`, `blood lint`, `blood test` | after a change in the program |
 | `python3 scripts/check-refs.py` | always; it reads files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/` or `.githooks/` |
 | `scripts/check-private.sh` | before a commit |
+
+CI runs all of them except `check-private.sh`, on every pull request and on `main` (PLAN §5.2).
 
 `check-refs.py` also prints hints: a reference whose surroundings have nothing in common with the heading it points at. Look at them. They are not errors.
 
