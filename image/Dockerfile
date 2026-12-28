@@ -48,7 +48,7 @@ FROM toolchain AS build
 COPY . .
 ARG TARGETARCH
 # An empty value gives the default build, which old processors cannot run. Only to see the checks fail.
-ARG BLOOD_CPU=
+ARG BLOOD_CPU=generic
 # The binary with names of functions is the one that is checked, and the image gets the same one
 # without the names.
 RUN case "$TARGETARCH" in \
