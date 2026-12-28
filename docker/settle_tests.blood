@@ -1,0 +1,127 @@
+namespace hereabouts.docker
+
+/// The list of a server on which only the gallery runs, in this state.
+fn gallery(state: str) -> Vec<Service> {
+    [Service { name: "gallery", urls: ["http://gallery.example.lan"], state: state.clone() }]
+}
+
+/// A list at a second after the start.
+struct Said { at: u64, list: Vec<Service> }
+
+fn said(at: u64, state: str) -> Said { Said { at, list: gallery(state) } }
+
+const SECOND: u64 = 1_000_000_000
+
+/// The state of the gallery in every new settled list, with its second. Time passes in steps of
+/// one second from 0 to `until`, and every second is one tick.
+fn settled(changes: Vec<Said>, until: u64) -> Vec<str> {
+    let lists = Lists {}
+    let told: Vec<str> = []
+    for second in 0..until + 1 {
+        let is_new = lists.tick(second * SECOND)
+        for change in changes {
+            if change.at == second && lists.update(change.list, second * SECOND) { is_new = true }
+        }
+        if is_new {
+            let states = [service.state.clone() for service in lists.settled ?? []]
+            told.push("$second ${std.text.join(states, " ")}")
+        }
+    }
+    told
+}
+
+test "the first list is settled at once" {
+    let lists = Lists {}
+    assert !lists.tick(5)
+    assert lists.settled.is_none()
+    assert lists.update([], 7)
+    assert lists == Lists { current: .Some([]), settled: .Some([]) }
+}
+
+test "nobody hears about a normal deployment" {
+    let changes: Vec<Said> = [said(0, "healthy"), said(100, "stopped"), said(103, "starting"), said(112, "healthy")]
+    assert settled(changes, 400) == ["0 healthy"]
+}
+
+test "the page has a change at once, others wait" {
+    let lists = Lists {}
+    assert lists.update(gallery("healthy"), 0)
+    assert !lists.update(gallery("stopped"), SECOND)
+    assert lists.current == .Some(gallery("stopped"))
+    assert lists.settled == .Some(gallery("healthy"))
+}
+
+test "a new service is told once, 30 seconds after the last change" {
+    let changes: Vec<Said> = [Said { at: 0, list: [] }, said(100, "starting"), said(110, "healthy")]
+    assert settled(changes, 400) == ["0 ", "140 healthy"]
+}
+
+test "the same list again is not a change" {
+    let changes: Vec<Said> = [said(0, "healthy"), said(100, "stopped"), said(110, "stopped"), said(129, "stopped")]
+    assert settled(changes, 400) == ["0 healthy", "130 stopped"]
+}
+
+test "a container that restarts every 10 seconds is told every 2 minutes at most" {
+    let changes: Vec<Said> = [said(0, "running")]
+    for i in 1..61 { changes.push(said(i * 10, if i % 2 == 1 { "stopped" } else { "running" })) }
+    // It happens to run whenever a wait ends, so there is nothing to tell.
+    assert settled(changes, 700) == ["0 running"]
+
+    // Here every change is a list of its own, so that every wait that ends is told.
+    let changes: Vec<Said> = [said(i * 10, "$i") for i in 0..61]
+    assert settled(changes, 700) == ["0 0", "130 12", "250 24", "370 36", "490 48", "610 60"]
+}
+
+test "a wait ends exactly at 30 seconds and exactly at 2 minutes" {
+    let lists = Lists {}
+    lists.update(gallery("healthy"), 0)
+    lists.update(gallery("stopped"), 5)
+    assert !lists.tick(5 + QUIET_NS - 1)
+    assert lists.tick(5 + QUIET_NS)
+    assert !lists.tick(5 + QUIET_NS)
+
+    let lists = Lists {}
+    lists.update([], 0)
+    for i in 0..5 { lists.update(gallery("$i"), 5 + i * 25 * SECOND) }
+    assert !lists.tick(5 + LONGEST_WAIT_NS - 1)
+    assert lists.tick(5 + LONGEST_WAIT_NS)
+    assert lists.settled == .Some(gallery("4"))
+}
+
+test "a change at the end of a wait begins the next one" {
+    // Exactly at 30 seconds: the list from before is settled, also without a tick in between.
+    let lists = Lists {}
+    lists.update(gallery("healthy"), 0)
+    lists.update(gallery("stopped"), 5)
+    assert lists.update(gallery("starting"), 5 + QUIET_NS)
+    assert lists.settled == .Some(gallery("stopped"))
+    assert lists.wait == .Some(Wait { first: 5 + QUIET_NS, last: 5 + QUIET_NS })
+
+    // One nanosecond earlier it belongs to the same wait.
+    let lists = Lists {}
+    lists.update(gallery("healthy"), 0)
+    lists.update(gallery("stopped"), 5)
+    assert !lists.update(gallery("starting"), 4 + QUIET_NS)
+    assert lists.wait == .Some(Wait { first: 5, last: 4 + QUIET_NS })
+
+    // Exactly at 2 minutes.
+    let lists = Lists {}
+    lists.update([], 0)
+    for i in 0..5 { lists.update(gallery("$i"), i * 25 * SECOND) }
+    assert lists.update(gallery("new"), LONGEST_WAIT_NS)
+    assert lists.settled == .Some(gallery("4"))
+    assert lists.wait == .Some(Wait { first: LONGEST_WAIT_NS, last: LONGEST_WAIT_NS })
+}
+
+test "there and back again" {
+    assert settled([said(0, "running"), said(100, "stopped"), said(120, "running")], 400) == ["0 running"]
+    assert settled([said(0, "running"), said(100, "stopped"), said(140, "running")], 400)
+        == ["0 running", "130 stopped", "170 running"]
+}
+
+test "the clock may be anywhere" {
+    let lists = Lists {}
+    lists.update([], std.u64.MAX - 5)
+    lists.update(gallery("running"), std.u64.MAX - 4)
+    assert !lists.tick(std.u64.MAX - 1)
+}

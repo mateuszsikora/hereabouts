@@ -20,6 +20,8 @@ enum ReadError {
     Status { path: str, code: u64 },
     TooLarge { path: str },
     Unreadable { path: str },
+    /// Docker closed the stream of events.
+    StreamEnded,
 }
 
 fn ReadError.text(e: ReadError) -> str {
@@ -30,6 +32,7 @@ fn ReadError.text(e: ReadError) -> str {
         .Status { path, code } => "status $code for $path",
         .TooLarge { path } => "the answer to $path is too large",
         .Unreadable { path } => "the answer to $path is not what Docker sends",
+        .StreamEnded => "the stream of events ended",
     }
 }
 
@@ -115,8 +118,11 @@ priv const READ_BYTES: u64 = 64 * 1024
 priv fn parse_answer(received: std.bytes.Bytes) -> Answer fails { Unreadable } {
     let text = received.to_str() ?? fail Unreadable {}
     let parts = text.split_once("\r\n\r\n") ?? fail Unreadable {}
-    let words = parts.before.split(" ")
-    if !text.starts_with("HTTP/1.") { fail Unreadable {} }
-    let code = std.num.parse_u64(words.get(1) ?? "") ?? fail Unreadable {}
-    Answer { code, body: parts.after.clone() }
+    Answer { code: parse_status(parts.before)?, body: parts.after.clone() }
+}
+
+/// The code in an answer that begins like this.
+priv fn parse_status(head: str) -> u64 fails { Unreadable } {
+    if !head.starts_with("HTTP/1.") { fail Unreadable {} }
+    std.num.parse_u64(head.split(" ").get(1) ?? "") ?? fail Unreadable {}
 }

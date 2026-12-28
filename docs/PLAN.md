@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. Docker is read every 10 seconds. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list, which nobody uses before #10. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -15,7 +15,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Reading services from Docker | #4 | exists |
 | Page of one server, configuration, canonical address | #5 | exists |
 | Image for amd64 and arm64, `healthcheck` | #6 | planned |
-| Docker events, settled list | #7 | planned |
+| Docker events, settled list | #7 | exists |
 | File on disk, control socket, `forget` | #8 | planned |
 | Merging and availability | #9 | planned |
 | Exchange over HTTP, `debug` | #10 | planned |
@@ -46,17 +46,17 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 
 ### 3.1 Files of the program
 
-The files of #3, #4 and #5 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3, #4, #5 and #7 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
 | `package.blood`, `package.lock` | package and pinned toolchain | #3 |
-| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, reads Docker every 10 seconds and logs what changed; later also the other tasks and the subcommands | #3 |
-| `main_tests.blood` | tests of the routes, without a socket, of reading Docker again and again, and of the log. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
+| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, follows Docker, logs what changed and moves changes that last to the settled list; later also the other tasks and the subcommands | #3 |
+| `main_tests.blood` | tests of the routes, without a socket, of following a Docker that the test plays, and of the log. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
 | `config.blood` | checks the environment variables that `main` read, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 |
 | `docker/` | `client` talks to the socket, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
-| `docker/events`, `docker/settle` | event stream; current and settled list | #7 |
+| `docker/events`, `docker/settle` | `events` turns the event stream into news for the task in `main` and has the times for reading and reconnecting; `settle` has the current and the settled list | #7 |
 | `web/` | `servers` is the data behind the page and `GET /api/v1/servers`, `page` its HTML, `style` and `script` the two files it loads, `responses` the headers; `page_tests` covers `servers` and `page`, `script_tests.mjs` the script, `main_tests` the headers and the style; `testdata/` has the HTML that `page` and `script` must both build; later also `POST /peers` | #5, #12 |
 | `store/` | the file on disk | #8 |
 | `control/` | Unix socket and the client side of the subcommands | #8, #10 |
@@ -74,14 +74,16 @@ These exist: `docs/`, `scripts/` with its tests, `.githooks/`, `.github/` with t
 
 ### 4.1 Server and tasks
 
-This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and the task that reads Docker exist; no route uses the pool yet.
+This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and the tasks for Docker exist; no route uses the pool yet.
 
 - `http.BoundServer.run_on_signals` runs one poll loop. The fast routes, such as `/` and `/api/v1/exchange`, are answered on it from memory. They are an `http.App` layer, which `http.Exchange.FromApp` turns into the `http.Exchange` that the server needs; `http.Call.Loopback` tests an `http.App` without a socket.
 - A route that waits, such as `POST /peers`, has `http.BodyPlan.Worker` and runs in an `http.WorkerPool`, through `http.WorkerLane.FromPool`.
 - `/api/v1/exchange` stays off the pool, so that waiting handlers cannot starve it.
 - Background work is `fork`ed in the same `scope`: following Docker, sending, and the control socket as a second server.
 - A round of requests runs in parallel with `http.Client.execute_all` and the reactor client, with `allow_http` and `allow_private_ips` switched on.
-- Docker is read through a small HTTP client of our own over the Unix socket, because `http.Client` cannot use one. One reading takes 5 seconds at most, all its requests together, and one answer has 8 MiB at most. It runs next to the server, so a slow Docker does not delay the start, and a request for the page never waits for it. A timer of 10 seconds starts the next reading, until #7 replaces it with events.
+- Docker is read through a small HTTP client of our own over the Unix socket, because `http.Client` cannot use one. One reading takes 5 seconds at most, all its requests together, and one answer has 8 MiB at most. It runs next to the server, so a slow Docker does not delay the start, and a request for the page never waits for it.
+- One task follows the events and only says that something changed. A second one reads the list, after the stream is open, so that no change is lost between the two. Only when the stream cannot be opened does it try a reading without it, at the start and every 5 minutes (spec §2.7). It collects events for 200 ms before a reading. The stream has no limit on time; a Docker that is gone without closing it is noticed by the reading every 5 minutes. A failed reading opens the stream again too.
+- A third task looks every second whether a change has lasted long enough. The page and the exchange find both lists in `web.Own`: `lists.current` and `lists.settled`. `Lists.update` and `Lists.tick` say whether the settled list changed, which is when #11 sends.
 
 ### 4.2 Pure modules
 

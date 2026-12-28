@@ -19,18 +19,27 @@ fn serve_replies(listener: std.os.Fd, replies: Vec<Reply>)
     while !std.tasks.scope_cancelled() {
         let fd = std.sys.Unix.accept(listener)?
         defer std.sys.Net.close(move fd) ?? ()
-        let request = std.bytes.Bytes.new()
-        while !request.view_of().ends_with(std.bytes.of_str("\r\n\r\n")) {
-            if std.sys.Net.recv_upto(fd, mut request, 4096)? == 0 { break }
-        }
-        let line = request.to_str() ?? ""
-        let answer = "HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container\"}"
-        for reply in replies {
-            if line.starts_with("GET ${reply.path} HTTP/1.0\r\n") { answer = reply.bytes.clone() }
-        }
-        // The client may hang up early, when an answer is too large.
-        std.sys.Net.send(fd, std.bytes.of_str(answer)) ?? ()
+        send_reply(fd, requested_path(fd)?, replies)
     }
+}
+
+/// Reads one request.
+fn requested_path(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let request = std.bytes.Bytes.new()
+    while !request.view_of().ends_with(std.bytes.of_str("\r\n\r\n")) {
+        if std.sys.Net.recv_upto(fd, mut request, 4096)? == 0 { break }
+    }
+    let words = (request.to_str() ?? "").split(" ")
+    if (words.get(0) ?? "") == "GET" && (words.get(2) ?? "").starts_with("HTTP/1.0\r\n") { words[1].clone() } else { "" }
+}
+
+fn send_reply(fd: std.os.Fd, path: str, replies: Vec<Reply>) needs { std.sys.Net } {
+    let answer = "HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container\"}"
+    for reply in replies {
+        if reply.path == path { answer = reply.bytes.clone() }
+    }
+    // The client may hang up early, when an answer is too large.
+    std.sys.Net.send(fd, std.bytes.of_str(answer)) ?? ()
 }
 
 /// A directory for a socket. Not in `TMPDIR`: on macOS that path is longer than a socket may have.

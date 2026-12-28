@@ -1,0 +1,113 @@
+/// Docker's stream of events (spec §2.7). An event only says that the list has to be read again;
+/// nobody works out the new list from it.
+namespace hereabouts.docker
+
+/// How often and when Docker is read and tried again.
+@derive(Copy)
+struct Pace {
+    /// How long events are collected before a reading, so that a `docker compose up` with many
+    /// containers is not one reading per event.
+    gather_ms: i64 = 200,
+    /// The whole list is read this often in any case.
+    read_every_ms: i64 = 300_000,
+    /// The pause after a break. It doubles with every attempt that fails, up to the longest one.
+    first_pause_ms: i64 = 1000,
+    longest_pause_ms: i64 = 30_000,
+}
+
+/// How long to wait before the next attempt, after this many that failed in a row.
+fn Pace.pause_ms(pace: Pace, failed: u64) -> i64 {
+    let pause = pace.first_pause_ms
+    for _ in 0..failed {
+        if pause >= pace.longest_pause_ms { break }
+        pause = pause * 2
+    }
+    std.num.min(pause, pace.longest_pause_ms)
+}
+
+/// What the stream says to whoever reads the list.
+enum StreamNews {
+    /// Docker has accepted the stream.
+    Connected,
+    Changed,
+    /// Always the last one.
+    Ended { error: ReadError },
+}
+
+/// The path without its filter, which only makes a message long.
+priv const EVENTS: str = "/events"
+
+/// `{"type":["container"]}`
+priv const FILTER: str = "?filters=%7B%22type%22%3A%5B%22container%22%5D%7D"
+
+/// Follows the events until the stream ends. It can be silent for days, so there is no limit on
+/// time here: whoever takes the news limits the wait for `Connected`, and notices with its regular
+/// reading that Docker is gone.
+fn follow_events(socket: str, limits: Limits, news: std.sync.Channel<StreamNews>)
+    needs { std.sys.Unix, std.sys.Net }
+{
+    let error = try {
+        read_events(socket, limits.answer_bytes, news)?
+        ReadError.StreamEnded
+    } catch {
+        std.sys.IoError { kind, .. } => read_error_of(kind),
+        e => e,
+    }
+    let _ = news.try_send(.Ended { error })
+}
+
+priv fn read_events(socket: str, max: u64, news: std.sync.Channel<StreamNews>)
+    needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, ReadError }
+{
+    let fd = std.sys.Unix.connect(socket)?
+    defer std.sys.Net.close(move fd) ?? ()
+    std.sys.Net.send(fd, std.bytes.of_str("GET $EVENTS$FILTER HTTP/1.0\r\nHost: docker\r\n\r\n"))?
+    // Over HTTP/1.0 everything is lines: the status, the headers, an empty line, and the events.
+    let part = StreamPart.Status
+    let received = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    // `recv_upto` notices a cancel only when it has to wait.
+    while !std.tasks.scope_cancelled() && std.sys.Net.recv_upto(fd, mut received, READ_BYTES)? > 0 {
+        for b in received.view_of() {
+            if b != '\n' {
+                if line.len() >= max { fail ReadError.TooLarge { path: EVENTS } }
+                line.push_byte(b)
+                continue
+            }
+            match part {
+                .Status => {
+                    let code = parse_status(line.to_str() ?? "") ?? fail ReadError.Unreadable { path: EVENTS }
+                    if code != 200 { fail ReadError.Status { path: EVENTS, code } }
+                    part = .Headers
+                },
+                .Headers => if line.is_empty() || line.view_of() == b"\r" {
+                    part = .Events
+                    let _ = news.try_send(.Connected)
+                },
+                .Events => if is_change(line) { let _ = news.try_send(.Changed) },
+            }
+            line.clear()
+        }
+        received.clear()
+    }
+    if std.tasks.scope_cancelled() { fail ReadError.Cancelled }
+}
+
+@derive(Copy, Eq)
+priv enum StreamPart { Status, Headers, Events }
+
+@derive(std.Json)
+priv struct DockerEvent {
+    @std.Json(rename: "Action") action: str,
+}
+
+/// Whether the list has to be read again after this event. After one that is not what Docker sends
+/// it is read too: that costs little, and a change is not lost.
+fn is_change(line: std.bytes.Bytes) -> bool {
+    let event = std.json.decode<DockerEvent>(line.to_str() ?? "") ?? return true
+    match event.action {
+        "create" | "start" | "die" | "stop" | "pause" | "unpause" | "rename" | "destroy" => true,
+        // Healthchecks also send `exec_create`, `exec_start` and `exec_die`, every few seconds.
+        action => action.starts_with("health_status"),
+    }
+}

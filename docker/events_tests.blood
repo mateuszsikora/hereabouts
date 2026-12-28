@@ -1,0 +1,136 @@
+namespace hereabouts.docker
+
+/// A Docker that a test plays: what it answers now, and what it says in its stream of events.
+struct Stage {
+    replies: Vec<Reply>,
+    /// Lines that go into the stream as soon as one is open.
+    events: str = "",
+    /// Closes the open stream, once.
+    hang_up: bool = false,
+    /// Hangs up on everybody, like a Docker that restarts.
+    gone: bool = false,
+    /// The paths of all requests, in their order.
+    asked: Vec<str> = [],
+}
+
+const LIST_PATH: str = "/containers/json?all=1"
+
+/// Plays Docker until it is cancelled. Unlike `serve_replies` it goes on answering while a stream
+/// is open, so nothing here may wait.
+fn play(listener: std.os.Fd, stage: view Shared<Mutex<Stage>>)
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled }
+{
+    std.sys.Net.set_nonblocking(listener, true)?
+    while !std.tasks.scope_cancelled() { play_once(listener, stage)? }
+}
+
+/// Answers one request, when there is one.
+fn play_once(listener: std.os.Fd, stage: view Shared<Mutex<Stage>>)
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled }
+{
+    let fd = std.sys.Net.accept(listener) catch {
+        std.sys.IoError { .. } => { std.tasks.sleep(std.time.millis(2))?; return },
+    }
+    defer std.sys.Net.close(move fd) ?? ()
+    // On macOS it has the mode of the listener.
+    std.sys.Net.set_nonblocking(fd, false)?
+    let path = requested_path(fd)?
+    let asked = if path.starts_with("/events?") { "/events" } else { path.clone() }
+    let now = stage.with_mutex { mut stage => {
+        stage.asked.push(asked.clone())
+        (stage.gone, stage.replies.clone())
+    } }
+    let (gone, replies) = now
+    if gone { return }
+    if asked != "/events" {
+        send_reply(fd, path, replies)
+        return
+    }
+    let refused = [reply.clone() for reply in replies if reply.path == "/events"]
+    if !refused.is_empty() {
+        send_reply(fd, "/events", refused)
+        return
+    }
+    std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"))?
+    // A client that comes back opens its next stream in here, and this one ends with that one.
+    while !std.tasks.scope_cancelled() {
+        let said = stage.with_mutex { mut stage => {
+            let said = (stage.events.clone(), stage.hang_up || stage.gone)
+            stage.events = ""
+            stage.hang_up = false
+            said
+        } }
+        let (events, ends) = said
+        std.sys.Net.send(fd, std.bytes.of_str(events)) ?? ()
+        if ends { return }
+        play_once(listener, stage)?
+    }
+}
+
+/// One line of the stream, shortened to what matters.
+fn event(action: str) -> str {
+    let escaped = action.replace("\"", "\\\"")
+    "{\"status\":\"x\",\"Type\":\"container\",\"Action\":\"$escaped\",\"Actor\":{\"ID\":\"a1\"},\"timeNano\":1}\n"
+}
+
+test "events that change the list" {
+    let actions = [
+        "create", "start", "die", "stop", "pause", "unpause", "rename", "destroy", "health_status: healthy",
+        "health_status: unhealthy", "health_status",
+    ]
+    for action in actions { assert is_change(bytes_of(event(action))) }
+    let others = ["exec_create: sh -c true", "exec_start: start", "exec_die", "kill", "attach", "top", "resize", "health", ""]
+    for action in others { assert !is_change(bytes_of(event(action))) }
+    // Better one reading too many than a change that is lost.
+    for line in ["", "<html>", "{}", r#"{"Action":7}"#, "[]"] { assert is_change(bytes_of(line)) }
+    let broken = std.bytes.Bytes.new()
+    broken.push_byte(0xff)
+    assert is_change(broken)
+}
+
+fn bytes_of(text: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    bytes
+}
+
+test "the pauses between attempts grow up to 30 seconds" {
+    assert [Pace {}.pause_ms(failed) for failed in [0u64, 1, 2, 3, 4, 5, 6, std.u64.MAX]]
+        == [1000i64, 2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]
+}
+
+/// Everything that a stream of these bytes says, in words.
+fn news_of(bytes: str, limits: Limits) -> str
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    with_docker([raw("$EVENTS$FILTER", bytes)]) { socket =>
+        let news = std.sync.Channel.unbounded<StreamNews>()
+        follow_events(socket, limits, news)
+        let words = [match one {
+            .Connected => "connected",
+            .Changed => "changed",
+            .Ended { error } => error.text(),
+        } for one in std.sync.Channel.into_vec(move news)]
+        std.text.join(words, ", ")
+    }?
+}
+
+test "the stream as news" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let head = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        let ended = "the stream of events ended"
+        assert news_of(head, Limits {})? == "connected, $ended"
+        assert news_of("$head${event("start")}${event("exec_die")}${event("die")}", Limits {})?
+            == "connected, changed, changed, $ended"
+        // The rest of a line that breaks off is no event.
+        assert news_of("$head{\"Action\":\"sta", Limits {})? == "connected, $ended"
+
+        assert news_of("", Limits {})? == ended
+        assert news_of("HTTP/1.0 200 OK\r\nContent-", Limits {})? == ended
+        assert news_of("HTTP/1.0 403 Forbidden\r\n\r\nhunter2", Limits {})? == "status 403 for /events"
+        assert news_of("hunter2\n", Limits {})? == "the answer to /events is not what Docker sends"
+        // A line without an end does not fill the memory.
+        assert news_of("$head${"x".repeat(5000)}", Limits { answer_bytes: 4000 })?
+            == "connected, the answer to /events is too large"
+    }
+}

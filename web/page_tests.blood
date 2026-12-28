@@ -5,7 +5,8 @@ fn fixture() -> Servers needs { std.sys.Fs } fails { std.sys.IoError, std.Malfor
 }
 
 fn own(services: Option<Vec<hereabouts.docker.Service>>, docker_away: bool) -> Own {
-    Own { name: "server-a", url: "http://dashboard.server-a.example.lan", services: services.clone(), docker_away }
+    let lists = hereabouts.docker.Lists { current: services.clone() }
+    Own { name: "server-a", url: "http://dashboard.server-a.example.lan", lists, docker_away }
 }
 
 fn gallery() -> hereabouts.docker.Service {
