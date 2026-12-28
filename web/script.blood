@@ -1,0 +1,112 @@
+namespace hereabouts.web
+
+/// Refreshes the page (spec §7.4). It builds the same elements as `web/page.blood`. What comes
+/// from the API is hostile: it only ever becomes text, or an attribute through `setAttribute`.
+const SCRIPT: str = r##""use strict";
+
+const EVERY_MS = 10000;
+const LIMIT_MS = 5000;
+const OUTDATED = "This page is not up to date: the dashboard does not answer.";
+const NO_SERVICES = "No services yet. A container appears here when it has the variable VIRTUAL_HOST, for example VIRTUAL_HOST=gallery.example.lan.";
+
+let timer;
+let running;
+
+async function refresh() {
+  clearTimeout(timer);
+  // The tab can be shown again while an old request still hangs. The new one counts.
+  if (running) running.abort();
+  const request = new AbortController();
+  running = request;
+  const limit = setTimeout(() => request.abort(), LIMIT_MS);
+  let outdated = "";
+  try {
+    const response = await fetch("/api/v1/servers", { signal: request.signal });
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    const answer = await response.json();
+    if (running !== request) return;
+    show(answer);
+  } catch {
+    if (running !== request) return;
+    outdated = OUTDATED;
+  } finally {
+    clearTimeout(limit);
+  }
+  const note = document.getElementById("outdated");
+  if (note.textContent !== outdated) note.textContent = outdated;
+  schedule();
+}
+
+function schedule() {
+  clearTimeout(timer);
+  if (!document.hidden) timer = setTimeout(refresh, EVERY_MS);
+}
+
+function show(answer) {
+  // Both are built before the page changes, so that a broken answer changes nothing.
+  const warnings = answer.warnings.map((text) => element("p", {}, text));
+  const servers = answer.servers.map(serverElement);
+  replace(document.getElementById("warnings"), warnings);
+  replace(document.getElementById("servers"), servers);
+}
+
+// Leaves the page alone when nothing changed: a selection survives, and nothing is read out again.
+function replace(place, children) {
+  const next = place.cloneNode(false);
+  next.append(...children);
+  if (next.isEqualNode(place)) return;
+  const active = document.activeElement;
+  const focused = place.contains(active) ? active.getAttribute("href") : null;
+  place.replaceChildren(...children);
+  if (focused === null) return;
+  const links = Array.from(place.querySelectorAll("a"));
+  const again = links.find((link) => link.getAttribute("href") === focused);
+  if (again) again.focus({ preventScroll: true });
+}
+
+function serverElement(server) {
+  const heading = element("h2", {}, isLink(server.url) ? element("a", { href: server.url }, server.name) : server.name);
+  if (server.self) heading.append(" ", element("span", {}, "(you are here)"));
+  const section = element("section", {}, heading);
+  if (server.services) section.append(servicesElement(server.services));
+  return section;
+}
+
+function servicesElement(services) {
+  if (services.length === 0) return element("p", {}, NO_SERVICES);
+  return element("ul", { role: "list" }, ...services.map(serviceElement));
+}
+
+function serviceElement(service) {
+  const links = service.urls.filter(isLink).map((url) => {
+    const text = url.replace(/^https?:\/\//, "");
+    return element("a", { href: url, "aria-label": `${service.name}: ${text}` }, text);
+  });
+  const patterns = (service.patterns || []).map((pattern) => element("span", {}, pattern));
+  return element(
+    "li",
+    { "data-state": service.state },
+    element("span", { class: "name" }, service.name),
+    element("span", { class: "state" }, service.state),
+    element("span", { class: "addresses" }, ...links, ...patterns),
+  );
+}
+
+function isLink(url) {
+  return /^https?:\/\//.test(url);
+}
+
+// `append` turns a string into a text node, never into HTML.
+function element(tag, attributes, ...children) {
+  const made = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+  made.append(...children);
+  return made;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearTimeout(timer);
+  else refresh();
+});
+schedule();
+"##

@@ -401,7 +401,7 @@ server-c  (offline, last seen 2 h ago)
 }
 ```
 
-`status` is `available`, `stale` or `dead` (§6.1). `patterns` is left out of a service when it is empty. `warnings` is a list of texts, each one as the page shows it (§7.2).
+`status` is `available`, `stale` or `dead` (§6.1). `patterns` is left out of a service when it is empty. `services` is left out while nobody knows them, because Docker has not answered since the start; an empty list means that there are none (§7.2). `warnings` is a list of texts, each one as the page shows it (§7.2).
 
 ### 7.5 Adding an address
 
@@ -458,7 +458,7 @@ The program stops at start with exit code 1 and a message that says what to chan
 - neither `VIRTUAL_HOST` nor `SERVER_URL` is set;
 - `VIRTUAL_PATH` is set to something other than `/`: the dashboard needs a host name of its own;
 - `SERVER_URL` has a path or does not start with `http://`;
-- the first name in `VIRTUAL_HOST` is a wildcard or a regular expression and there is no `SERVER_URL`;
+- the first name in `VIRTUAL_HOST` is not a host name (§2.1), such as a wildcard or a regular expression, and there is no `SERVER_URL`;
 - `DEFAULT_SCHEME` is neither `http` nor `https`;
 - an address in `PEERS` is not valid (§8.3).
 

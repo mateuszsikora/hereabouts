@@ -57,6 +57,18 @@ priv struct InspectedConfig {
     @std.Json(rename: "Labels") labels: Option<Map<str, str>> = .None,
 }
 
+@derive(std.Json)
+priv struct Info {
+    @std.Json(rename: "Name") name: str,
+}
+
+/// The host name in an answer to `/info`.
+fn parse_host_name(json: str) -> str fails { Unreadable } {
+    let name = (std.json.decode<Info>(json) ?? fail Unreadable {}).name.trim()
+    if name.is_empty() { fail Unreadable {} }
+    name
+}
+
 /// The IDs in an answer to `/containers/json`.
 fn parse_ids(json: str) -> Vec<str> fails { Unreadable } {
     let listed = std.json.decode<Vec<Listed>>(json) ?? fail Unreadable {}

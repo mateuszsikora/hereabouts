@@ -41,14 +41,34 @@ fn read(socket: str, limits: Limits) -> Vec<Container>
         with_timeout(std.time.millis(limits.time_ms)) { read_all(socket, limits.answer_bytes)? }
     } catch {
         std.tasks.Timeout { .. } => fail ReadError.TimedOut,
-        std.sys.IoError { kind, .. } if is_cancelled(kind) => fail ReadError.Cancelled,
-        std.sys.IoError { kind, .. } => fail ReadError.NoConnection { kind },
+        std.sys.IoError { kind, .. } => fail read_error_of(kind),
         _ => ?,
     }
 }
 
+/// The host name of the machine that Docker runs on.
+fn read_host_name(socket: str, limits: Limits) -> str
+    needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ReadError }
+{
+    let answer = try {
+        with_timeout(std.time.millis(limits.time_ms)) { get(socket, INFO, limits.answer_bytes)? }
+    } catch {
+        std.tasks.Timeout { .. } => fail ReadError.TimedOut,
+        std.sys.IoError { kind, .. } => fail read_error_of(kind),
+        _ => ?,
+    }
+    if answer.code != 200 { fail ReadError.Status { path: INFO, code: answer.code } }
+    parse_host_name(answer.body) ?? fail ReadError.Unreadable { path: INFO }
+}
+
+/// A call on a socket ends with `ECANCELED` when its scope is cancelled.
+priv fn read_error_of(kind: std.sys.IoKind) -> ReadError {
+    if kind is .Other { code } && code == std.os.ECANCELED { .Cancelled } else { .NoConnection { kind } }
+}
+
 // The paths have no version, so that they work with every Docker.
 priv const LIST: str = "/containers/json?all=1"
+priv const INFO: str = "/info"
 
 priv fn read_all(socket: str, max: u64) -> Vec<Container>
     needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, ReadError }
@@ -68,11 +88,6 @@ priv fn read_all(socket: str, max: u64) -> Vec<Container>
         containers.push(parse_container(answer.body) ?? fail ReadError.Unreadable { path })
     }
     containers
-}
-
-/// How a call on a socket ends when its scope is cancelled.
-priv fn is_cancelled(kind: std.sys.IoKind) -> bool {
-    kind is .Other { code } && code == std.os.ECANCELED
 }
 
 priv fn is_id(id: str) -> bool {

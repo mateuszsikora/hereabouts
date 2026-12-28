@@ -1,0 +1,116 @@
+namespace hereabouts.config
+
+const HOST: str = "dash.example.lan"
+
+fn message(variables: Variables) -> str {
+    try { "started: ${check(variables)?}" } catch { e => e.message.clone() }
+}
+
+test "the defaults" {
+    assert check(Variables { virtual_host: HOST })? == Config {
+        url: "http://dash.example.lan",
+        name: .None,
+        default_scheme: .Http,
+        peers: [],
+    }
+}
+
+test "empty variables are like missing ones" {
+    let empty = Variables {
+        virtual_host: HOST, virtual_path: " ", server_url: "", server_name: "  ", default_scheme: "", peers: " , ",
+    }
+    assert check(empty)? == check(Variables { virtual_host: HOST })?
+}
+
+test "the first name in VIRTUAL_HOST is our address" {
+    let ours = [
+        ("dash.example.lan", "http://dash.example.lan"),
+        (" , Dash.Example.lan , other.example.lan", "http://dash.example.lan"),
+        ("dash.example.lan,*.example.lan", "http://dash.example.lan"),
+    ]
+    for (virtual_host, url) in ours { assert check(Variables { virtual_host: virtual_host.clone() })?.url == url }
+}
+
+test "SERVER_URL wins over VIRTUAL_HOST" {
+    let cases = [
+        ("http://dash.example.lan", "http://dash.example.lan"),
+        ("http://Dash.example.lan:80/", "http://dash.example.lan"),
+        (" http://192.0.2.10:8080 ", "http://192.0.2.10:8080"),
+    ]
+    for (server_url, url) in cases {
+        for virtual_host in ["", "other.example.lan", "*.example.lan", "~^dash"] {
+            assert check(Variables { server_url: server_url.clone(), virtual_host: virtual_host.clone() })?.url == url
+        }
+    }
+}
+
+test "SERVER_NAME, DEFAULT_SCHEME and PEERS" {
+    let config = check(Variables {
+        virtual_host: HOST,
+        virtual_path: "/",
+        server_name: " Server A ",
+        default_scheme: "https",
+        peers: "http://b.example.lan, C.example.lan:80/ ,,192.0.2.10:8080",
+    })?
+    assert config.name == .Some("Server A")
+    assert config.default_scheme == .Https
+    assert config.peers == ["http://b.example.lan", "http://c.example.lan", "http://192.0.2.10:8080"]
+    assert check(Variables { virtual_host: HOST, default_scheme: "http" })?.default_scheme == .Http
+}
+
+test "no address" {
+    let want = "neither VIRTUAL_HOST nor SERVER_URL is set: set VIRTUAL_HOST to the host name of this dashboard, for example VIRTUAL_HOST=dashboard.server-a.example.lan"
+    assert message(Variables {}) == want
+    assert message(Variables { virtual_host: " , " }) == want
+}
+
+test "a path of its own" {
+    let want = "VIRTUAL_PATH is /dash, but the dashboard needs a host name of its own: remove VIRTUAL_PATH, and set VIRTUAL_HOST to a name that nothing else uses"
+    assert message(Variables { virtual_host: HOST, virtual_path: "/dash" }) == want
+    assert message(Variables { server_url: "http://dash.example.lan", virtual_path: "/dash" }) == want
+}
+
+test "a SERVER_URL that is not an address of a dashboard" {
+    let cases = [
+        ("dash.example.lan", "does not start with http://"),
+        ("ftp://dash.example.lan", "does not start with http://"),
+        ("https://dash.example.lan", "starts with https://, but dashboards talk over http"),
+        ("http://dash.example.lan/page", "has a path, but a dashboard has a host name of its own"),
+        ("http://dash.example.lan?a=b", "has a query or a fragment"),
+        ("http://someone@dash.example.lan", "has a user name"),
+        ("http://*.example.lan", "has a wildcard"),
+        ("http://dash board", "does not have a valid host name"),
+        ("http://dash.example.lan:http", "does not have a valid port"),
+    ]
+    for (server_url, problem) in cases {
+        assert message(Variables { virtual_host: HOST, server_url: server_url.clone() })
+            == "SERVER_URL is $server_url, which $problem: set it to the address of this dashboard, for example SERVER_URL=http://dashboard.server-a.example.lan"
+    }
+}
+
+test "a first name that is not a host name" {
+    for first in ["*.example.lan", "dash.*", "~^dash\\.", "dash.example.lan:8080", "http://dash.example.lan"] {
+        assert message(Variables { virtual_host: "$first,dash.example.lan" })
+            == "the first name in VIRTUAL_HOST is $first, which is not a plain host name: put a plain one first, or set SERVER_URL, for example SERVER_URL=http://dashboard.server-a.example.lan"
+    }
+}
+
+test "another DEFAULT_SCHEME" {
+    for default_scheme in ["ftp", "HTTPS", "https://"] {
+        assert message(Variables { virtual_host: HOST, default_scheme: default_scheme.clone() })
+            == "DEFAULT_SCHEME is $default_scheme: set it to http or https"
+    }
+}
+
+test "a bad address in PEERS" {
+    let cases = [
+        ("https://b.example.lan", "starts with https://, but dashboards talk over http"),
+        ("b.example.lan/page", "has a path, but a dashboard has a host name of its own"),
+        ("*.example.lan", "has a wildcard"),
+        ("server b", "does not have a valid host name"),
+    ]
+    for (peer, problem) in cases {
+        assert message(Variables { virtual_host: HOST, peers: "http://a.example.lan,$peer" })
+            == "PEERS has $peer, which $problem: write the addresses of other dashboards, separated by commas, for example PEERS=http://dashboard.server-b.example.lan"
+    }
+}

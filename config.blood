@@ -1,0 +1,87 @@
+/// The configuration of the dashboard (spec §8.1), checked once at start. A pure function: `main`
+/// reads the environment.
+namespace hereabouts.config
+
+/// The environment variables that count. One that is not set is empty, and the other way round:
+/// Compose passes `NAME=` on when somebody leaves the value out.
+struct Variables {
+    virtual_host: str = "",
+    virtual_path: str = "",
+    server_url: str = "",
+    server_name: str = "",
+    default_scheme: str = "",
+    peers: str = "",
+}
+
+@derive(Eq, Show)
+struct Config {
+    /// The address of this dashboard, in canonical form.
+    url: str,
+    /// Without one the name comes from Docker.
+    name: Option<str> = .None,
+    default_scheme: hereabouts.docker.Scheme = .Http,
+    /// Addresses of other dashboards, in canonical form.
+    peers: Vec<str> = [],
+}
+
+/// Why the program cannot start (spec §8.2). The message says what to change.
+@derive(Eq, Show)
+struct Refused { message: str }
+
+fn check(variables: Variables) -> Config fails { Refused } {
+    let path = variables.virtual_path.trim()
+    if !path.is_empty() && path != "/" {
+        fail Refused {
+            message: "VIRTUAL_PATH is $path, but the dashboard needs a host name of its own: remove VIRTUAL_PATH, and set VIRTUAL_HOST to a name that nothing else uses",
+        }
+    }
+    let name = variables.server_name.trim()
+    Config {
+        url: own_url(variables)?,
+        name: if name.is_empty() { .None } else { .Some(name) },
+        default_scheme: scheme(variables.default_scheme.trim())?,
+        peers: peers(variables.peers)?,
+    }
+}
+
+priv fn own_url(variables: Variables) -> str fails { Refused } {
+    let given = variables.server_url.trim()
+    if !given.is_empty() {
+        // The canonical form would add it, but here a missing one is a mistake (spec §8.2).
+        let problem = if given.contains("://") { "" } else { hereabouts.address.BadAddress.Scheme.text() }
+        if problem.is_empty() {
+            try { return hereabouts.address.canonical(given)? } catch { e => { problem = e.text() } }
+        }
+        fail Refused {
+            message: "SERVER_URL is $given, which $problem: set it to the address of this dashboard, for example SERVER_URL=http://dashboard.server-a.example.lan",
+        }
+    }
+    let first = hereabouts.docker.names_in(variables.virtual_host).get(0) ?? fail Refused {
+        message: "neither VIRTUAL_HOST nor SERVER_URL is set: set VIRTUAL_HOST to the host name of this dashboard, for example VIRTUAL_HOST=dashboard.server-a.example.lan",
+    }
+    let refused = Refused {
+        message: "the first name in VIRTUAL_HOST is $first, which is not a plain host name: put a plain one first, or set SERVER_URL, for example SERVER_URL=http://dashboard.server-a.example.lan",
+    }
+    if !hereabouts.docker.is_host_name(first) { fail refused }
+    hereabouts.address.canonical(first) ?? fail refused
+}
+
+priv fn scheme(given: str) -> hereabouts.docker.Scheme fails { Refused } {
+    match given {
+        "" | "http" => .Http,
+        "https" => .Https,
+        _ => fail Refused { message: "DEFAULT_SCHEME is $given: set it to http or https" },
+    }
+}
+
+priv fn peers(list: str) -> Vec<str> fails { Refused } {
+    let found: Vec<str> = []
+    for peer in hereabouts.docker.names_in(list) {
+        found.push(hereabouts.address.canonical(peer) catch {
+            e => fail Refused {
+                message: "PEERS has $peer, which ${e.text()}: write the addresses of other dashboards, separated by commas, for example PEERS=http://dashboard.server-b.example.lan",
+            },
+        })
+    }
+    found
+}

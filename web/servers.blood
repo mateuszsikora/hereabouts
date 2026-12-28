@@ -1,0 +1,51 @@
+/// What the page and `GET /api/v1/servers` show (spec §7). The page is rendered from the same
+/// data as the JSON, so the two cannot disagree.
+namespace hereabouts.web
+
+/// What this server knows about itself. The task that reads Docker changes it, requests read it.
+@derive(Eq, Show)
+struct Own {
+    name: str,
+    url: str,
+    /// The last list. `.None` until Docker answers for the first time.
+    services: Option<Vec<hereabouts.docker.Service>> = .None,
+    /// Docker did not answer the last time.
+    docker_away: bool = false,
+}
+
+/// The answer to `GET /api/v1/servers` (spec §7.4).
+@derive(Eq, Show, std.Json)
+struct Servers {
+    servers: Vec<Server>,
+    /// Texts, each one as the page shows it.
+    warnings: Vec<str>,
+}
+
+@derive(Eq, Show, std.Json)
+struct Server {
+    name: str,
+    url: str,
+    /// This is the server that answers.
+    @std.Json(rename: "self") is_self: bool,
+    status: str = "available",
+    last_seen_seconds: u64 = 0,
+    truncated: bool = false,
+    /// Left out while nobody knows them. That is not the same as an empty list.
+    @std.Json(omit_empty: true) services: Option<Vec<hereabouts.docker.Service>> = .None,
+}
+
+const NO_LIST: str = "Docker has not answered yet, so the services of this server are not known."
+const OLD_LIST: str = "Docker does not answer. The list of this server may be out of date."
+
+fn servers(own: Own) -> Servers {
+    let warnings: Vec<str> = []
+    if own.services.is_none() {
+        warnings.push(NO_LIST.clone())
+    } else if own.docker_away {
+        warnings.push(OLD_LIST.clone())
+    }
+    Servers {
+        servers: [Server { name: own.name.clone(), url: own.url.clone(), is_self: true, services: own.services.clone() }],
+        warnings,
+    }
+}

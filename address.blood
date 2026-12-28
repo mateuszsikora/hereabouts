@@ -1,0 +1,86 @@
+/// The canonical form of a dashboard's address (spec §8.3). Two addresses are one dashboard when
+/// their canonical forms are equal, so everything that compares addresses goes through here.
+namespace hereabouts.address
+
+/// Why a text is not the address of a dashboard.
+@derive(Copy, Eq, Show)
+enum BadAddress { Empty, Https, Scheme, Path, Query, User, Wildcard, Host, Port }
+
+/// Completes a sentence that starts with the address.
+fn BadAddress.text(e: BadAddress) -> str {
+    match e {
+        .Empty => "is empty",
+        .Https => "starts with https://, but dashboards talk over http",
+        .Scheme => "does not start with http://",
+        .Path => "has a path, but a dashboard has a host name of its own",
+        .Query => "has a query or a fragment",
+        .User => "has a user name",
+        .Wildcard => "has a wildcard",
+        .Host => "does not have a valid host name",
+        .Port => "does not have a valid port",
+    }
+}
+
+const SCHEME: str = "http://"
+
+/// `http://`, the host in lowercase, and the port when it is not 80. A missing `http://` is added.
+fn canonical(text: str) -> str fails { BadAddress } {
+    let given = text.trim()
+    if given.is_empty() { fail BadAddress.Empty }
+    let rest = given.clone()
+    if (try given.split_once("://")) is .Ok(parts) {
+        match std.text.ascii_lower_str(parts.before) {
+            "http" => { rest = parts.after.clone() },
+            "https" => fail BadAddress.Https,
+            _ => fail BadAddress.Scheme,
+        }
+    }
+    if rest.contains("?") || rest.contains("#") { fail BadAddress.Query }
+    let authority = rest.strip_suffix("/") ?? rest.clone()
+    if authority.contains("/") { fail BadAddress.Path }
+    if authority.contains("@") { fail BadAddress.User }
+    if authority.contains("*") { fail BadAddress.Wildcard }
+    let (name, port) = split_port(authority)
+    let host = canonical_host(name)?
+    let number = match port {
+        .Some(digits) => port_number(digits)?,
+        .None => 80,
+    }
+    if number == 80 { "$SCHEME$host" } else { "$SCHEME$host:$number" }
+}
+
+/// The host of a canonical address, without the port.
+fn host(canonical: str) -> str {
+    split_port(canonical.strip_prefix(SCHEME) ?? canonical.clone()).0
+}
+
+/// The colons inside the brackets of an IPv6 address do not start a port.
+priv fn split_port(authority: str) -> (str, Option<str>) {
+    let (brackets, rest) = match try authority.split_once("]") {
+        .Ok(parts) => ("${parts.before}]", parts.after.clone()),
+        .Err(_) => ("", authority.clone()),
+    }
+    match try rest.split_once(":") {
+        .Ok(parts) => ("$brackets${parts.before}", .Some(parts.after.clone())),
+        .Err(_) => (authority.clone(), .None),
+    }
+}
+
+priv fn canonical_host(name: str) -> str fails { BadAddress } {
+    if (try name.strip_prefix("[")) is .Ok(rest) {
+        let inside = rest.strip_suffix("]") ?? fail BadAddress.Host
+        let ip = std.sys.Ipv6Addr.parse(inside) ?? fail BadAddress.Host
+        return "[${ip.text()}]"
+    }
+    if !hereabouts.docker.is_host_name(name) { fail BadAddress.Host }
+    std.text.ascii_lower_str(name)
+}
+
+priv fn port_number(digits: str) -> u64 fails { BadAddress } {
+    // `parse_u64` may accept more than digits, such as a sign.
+    let plain = std.bytes.of_str(digits).all { b => b >= '0' && b <= '9' }
+    if !plain { fail BadAddress.Port }
+    let number = std.num.parse_u64(digits) ?? fail BadAddress.Port
+    if number == 0 || number > 65535 { fail BadAddress.Port }
+    number
+}

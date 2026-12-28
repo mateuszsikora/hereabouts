@@ -9,21 +9,43 @@ const PORT: u16 = 8080
 /// How long open requests may take to finish after a signal (spec §9.1).
 const DRAIN_MS: u64 = 5000
 
-/// Constants until the configuration reads them from the environment (#5).
 const DOCKER_SOCKET: str = "/var/run/docker.sock"
-const DEFAULT_SCHEME: docker.Scheme = .Http
+
+/// How often Docker is read, until its events say when (#7).
+const READ_EVERY_MS: i64 = 10_000
+
+const HEALTHZ: u32 = 0
+const PAGE: u32 = 1
+const SERVERS: u32 = 2
+const STYLE: u32 = 3
+const SCRIPT: u32 = 4
 
 /// Routes answered from memory. They run on the poll loop, so a handler here must never wait:
 /// a route that waits gets `http.BodyPlan.Worker` and an `http.WorkerHandler` (PLAN §4.1).
-layer Routes.Memory: http.App {
+layer Routes.Memory(own: view Shared<Mutex<web.Own>>): http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/healthz", 0)?
+        b.add(.Get, "/healthz", HEALTHZ)?
+        b.add(.Get, "/", PAGE)?
+        b.add(.Get, "/api/v1/servers", SERVERS)?
+        b.add(.Get, "/style.css", STYLE)?
+        b.add(.Get, "/script.js", SCRIPT)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
-        http.Response.text(200, "ok")
+        match req.route_id() {
+            PAGE => web.page_response(shown(own)),
+            SERVERS => web.servers_response(shown(own)),
+            STYLE => web.style_response(),
+            SCRIPT => web.script_response(),
+            _ => http.Response.text(200, "ok"),
+        }
     }
+}
+
+/// Copies under the lock and renders outside it, so that a slow client never holds it (PLAN §4.3).
+fn shown(own: view Shared<Mutex<web.Own>>) -> web.Servers {
+    web.servers(own.with_mutex { mut now => now.clone() })
 }
 
 /// Writes one event as one line to standard error.
@@ -31,25 +53,129 @@ fn log(event: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(event)
 }
 
-/// Reads Docker once and logs how many services there are. The program runs without Docker too,
-/// so a failure is only a line in the log (spec §7.2).
-fn log_services(socket: str, limits: docker.Limits)
-    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks }
+/// What was logged about Docker, so that the log has one line per change and not one per reading.
+struct Logged {
+    /// There was no reading yet.
+    nothing: bool = true,
+    away: bool = false,
+    unsupported: Vec<str> = [],
+    no_name: bool = false,
+}
+
+/// Keeps the list up to date until it is cancelled.
+fn follow_docker(
+    socket: str,
+    limits: docker.Limits,
+    every_ms: i64,
+    settings: config.Config,
+    own: view Shared<Mutex<web.Own>>,
+)
+    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.tasks.Cancelled }
 {
-    try {
-        let containers = docker.read(socket, limits)?
-        for name in docker.unsupported(containers) {
+    let logged = Logged {}
+    let needs_name = settings.name.is_none()
+    while true {
+        read_services(socket, limits, settings.default_scheme, own, mut logged)?
+        if needs_name && !logged.away { needs_name = !read_name(socket, limits, own, mut logged)? }
+        std.tasks.sleep(std.time.millis(every_ms))?
+    }
+}
+
+/// One reading. The program runs without Docker too: then the last list stays (spec §7.2).
+fn read_services(
+    socket: str,
+    limits: docker.Limits,
+    default_scheme: docker.Scheme,
+    own: view Shared<Mutex<web.Own>>,
+    mut logged: Logged,
+)
+    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    let containers = docker.read(socket, limits) catch {
+        docker.ReadError.Cancelled => fail std.tasks.Cancelled {},
+        e => {
+            own.with_mutex { mut now => { now.docker_away = true } }
+            if !logged.away { log("cannot read Docker: ${e.text()}") }
+            logged.away = true
+            return
+        },
+    }
+    let services = docker.services(containers, default_scheme)
+    let count = services.len()
+    own.with_mutex { mut now => {
+        now.services = .Some(services.clone())
+        now.docker_away = false
+    } }
+    let unsupported = docker.unsupported(containers)
+    for name in unsupported {
+        if !logged.unsupported.contains(name) {
             log("$name is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet")
         }
-        log("services found: ${docker.services(containers, DEFAULT_SCHEME).len()}")
-    } catch {
-        e => if e != docker.ReadError.Cancelled { log("cannot read Docker: ${e.text()}") },
     }
+    logged.unsupported = unsupported
+    if logged.away {
+        log("Docker answers, services found: $count")
+    } else if logged.nothing {
+        log("services found: $count")
+    }
+    logged.nothing = false
+    logged.away = false
+}
+
+/// Whether the name of the machine is known now. Until then it is the host of our address (spec §8.1).
+fn read_name(socket: str, limits: docker.Limits, own: view Shared<Mutex<web.Own>>, mut logged: Logged) -> bool
+    needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    let name = docker.read_host_name(socket, limits) catch {
+        docker.ReadError.Cancelled => fail std.tasks.Cancelled {},
+        e => {
+            // Some proxies in front of the socket refuse `/info` for good.
+            if !logged.no_name { log("cannot read the name of this machine from Docker, set SERVER_NAME: ${e.text()}") }
+            logged.no_name = true
+            return false
+        },
+    }
+    own.with_mutex { mut now => { now.name = name.clone() } }
+    true
+}
+
+/// A variable that is not text. The value stays out of the message.
+@derive(Eq, Show)
+struct NotText { name: str }
+
+fn variable(name: str) -> str needs { std.sys.Env } fails { NotText } {
+    (std.sys.Env.var_strict(name) ?? fail NotText { name: name.clone() }) ?? ""
+}
+
+/// The configuration, or `.None` after logging why the program cannot start (spec §8.2).
+fn read_config() -> Option<config.Config> needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        .Some(config.check(config.Variables {
+            virtual_host: variable("VIRTUAL_HOST")?,
+            virtual_path: variable("VIRTUAL_PATH")?,
+            server_url: variable("SERVER_URL")?,
+            server_name: variable("SERVER_NAME")?,
+            default_scheme: variable("DEFAULT_SCHEME")?,
+            peers: variable("PEERS")?,
+        })?)
+    } catch {
+        NotText { name } => { log("cannot start: $name is not valid UTF-8"); .None },
+        config.Refused { message } => { log("cannot start: $message"); .None },
+    }
+}
+
+/// What is known before the first reading: without a `SERVER_NAME`, the host of our address stands in
+/// for the name (spec §8.1).
+fn own_at_start(settings: config.Config) -> web.Own {
+    web.Own { name: settings.name.clone() ?? address.host(settings.url), url: settings.url.clone() }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         log("hereabouts $VERSION")
+        let .Some(settings) = read_config() else { return 1 }
+        let own = Shared.new_mutex(own_at_start(settings))
+        defer own.release_mutex()
         try {
             // Before the port opens, so that no signal finds the program without a handler.
             let signals = std.sys.Signals.open([.Int, .Term])?
@@ -64,7 +190,7 @@ pub fn main() -> u8 {
             defer handle.release()
             log("listening on port $PORT")
             provide {
-                Routes.Memory, http.Exchange.FromApp,
+                Routes.Memory(own), http.Exchange.FromApp,
                 // No route needs a worker yet, so nothing handles one.
                 http.WorkerHandler.None, http.WorkerLane.FromPool(pool),
                 http.SseHub.None, http.Ticker.None, http.PipeLane.None,
@@ -74,7 +200,7 @@ pub fn main() -> u8 {
                     defer workers.join_ok()
                     defer pool.close()
                     // Next to the server, so that a slow Docker does not delay it.
-                    let reading = fork { log_services(DOCKER_SOCKET, docker.Limits {}) }
+                    let reading = fork { follow_docker(DOCKER_SOCKET, docker.Limits {}, READ_EVERY_MS, settings, own)? }
                     defer reading.cancel()
                     server.run_on_signals(signals)?
                 }

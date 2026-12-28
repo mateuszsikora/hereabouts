@@ -1,29 +1,69 @@
 namespace hereabouts
 
-fn get(path: str) -> http.ClientResponse needs { http.Call } fails { http.ClientError } {
-    http.Call.execute(http.ClientRequest.get("http://local$path"))?
+const LIST: str = "/containers/json?all=1"
+
+fn new_own() -> web.Own {
+    web.Own { name: "server-a", url: "http://dashboard.server-a.example.lan", services: .Some([]) }
 }
 
-test "healthz answers ok" {
-    provide { Routes.Memory, http.Call.Loopback } {
-        let answer = get("/healthz")?
+fn send(own: web.Own, request: http.ClientRequest) -> http.ClientResponse fails { http.ClientError } {
+    let shared = Shared.new_mutex(own.clone())
+    defer shared.release_mutex()
+    provide { Routes.Memory(shared), http.Call.Loopback } { http.Call.execute(request)? }
+}
+
+fn get(path: str) -> http.ClientResponse fails { http.ClientError } {
+    send(new_own(), http.ClientRequest.get("http://local$path"))?
+}
+
+test "healthz answers ok, also without Docker" {
+    for docker_away in [false, true] {
+        let answer = send(web.Own { docker_away, ..new_own() }, http.ClientRequest.get("http://local/healthz"))?
         assert answer.status == 200
         assert answer.text()? == "ok"
     }
 }
 
 test "an unknown path is not found" {
-    provide { Routes.Memory, http.Call.Loopback } {
-        assert get("/")?.status == 404
-        assert get("/healthz/more")?.status == 404
-    }
+    assert get("/page")?.status == 404
+    assert get("/healthz/more")?.status == 404
+    assert get("/api/v1/server")?.status == 404
 }
 
 test "a known path with the wrong method names the right one" {
-    provide { Routes.Memory, http.Call.Loopback } {
-        let answer = http.Call.execute(http.ClientRequest.post("http://local/healthz"))?
+    for path in ["/healthz", "/", "/api/v1/servers", "/style.css", "/script.js"] {
+        let answer = send(new_own(), http.ClientRequest.post("http://local$path"))?
         assert answer.status == 405
         assert answer.header("Allow") == .Some("GET, HEAD")
+    }
+}
+
+test "every route has its type and its content" {
+    let cases = [
+        ("/", "text/html; charset=utf-8", "<title>hereabouts</title>"),
+        ("/api/v1/servers", "application/json", "\"name\":\"server-a\""),
+        ("/style.css", "text/css; charset=utf-8", "prefers-color-scheme: dark"),
+        ("/script.js", "text/javascript; charset=utf-8", "/api/v1/servers"),
+    ]
+    for (path, content_type, content) in cases {
+        let answer = get(path)?
+        assert answer.status == 200
+        assert answer.header("Content-Type") == .Some(content_type.clone())
+        assert answer.text()?.contains(content)
+    }
+}
+
+test "the headers of the page and the API" {
+    for path in ["/", "/api/v1/servers", "/style.css", "/script.js"] {
+        let answer = get(path)?
+        assert answer.header("X-Content-Type-Options") == .Some("nosniff")
+        assert answer.header("Cache-Control") == .Some("no-store")
+        // With `no-referrer` browsers send `Origin: null`, and the form of #12 would not work.
+        assert answer.header("Referrer-Policy") == .None
+        assert !std.text.ascii_lower_str(answer.text()?).contains("referrer")
+        // All of it: without one of the `'self'` the browser blocks the style, the script or its requests.
+        assert answer.header("Content-Security-Policy")
+            == .Some("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     }
 }
 
@@ -33,21 +73,175 @@ test "the version is the one of the package" {
     }
 }
 
-/// The log of one reading of a Docker that answers like this.
-fn log_of(replies: Vec<docker.Reply>) -> str
+/// Docker as the program sees it over time: what is known, and what was logged.
+struct Watched { own: web.Own, log: str }
+
+/// One reading for each of these Dockers, one after the other.
+fn watch(dockers: Vec<Vec<docker.Reply>>) -> Watched
     needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks }
-    fails { std.sys.IoError, std.Malformed }
+    fails { std.sys.IoError, std.Malformed, std.tasks.Cancelled }
 {
+    let own = Shared.new_mutex(web.Own { services: .None, ..new_own() })
+    defer own.release_mutex()
     provide { std.sys.Stdio.Capture } {
-        docker.with_docker(replies) { socket => log_services(socket, docker.Limits {}) }?
-        std.sys.Stdio.Capture.stderr_text()?
+        let logged = Logged {}
+        for replies in dockers {
+            docker.with_docker(replies) { socket =>
+                read_services(socket, docker.Limits {}, .Http, own, mut logged)?
+            }?
+        }
+        Watched { own: own.with_mutex { mut now => now.clone() }, log: std.sys.Stdio.Capture.stderr_text()? }
     }
 }
 
+/// A Docker with one container, which has these variables.
+fn one_container(env: str) -> Vec<docker.Reply> {
+    [docker.ok(LIST, r#"[{"Id":"a1"}]"#), docker.ok("/containers/a1/json", docker.inspected(env, "{}"))]
+}
+
+fn broken() -> Vec<docker.Reply> { [docker.raw(LIST, "HTTP/1.0 500 Oops\r\n\r\n")] }
+
 test "the log says how many services there are" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let replies = docker.recorded()?
-        assert log_of(replies)? == "services found: 2\n"
+        let seen = watch([docker.recorded()?])?
+        assert seen.log == "services found: 2\n"
+        assert (seen.own.services ?? []).len() == 2
+    }
+}
+
+test "a later reading replaces the list" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let running = docker.inspected(r#"["VIRTUAL_HOST=wiki.example.lan"]"#, "{}")
+        let list = docker.ok(LIST, r#"[{"Id":"a1"}]"#)
+        let before: Vec<docker.Reply> = [list.clone(), docker.ok("/containers/a1/json", running)]
+        let after: Vec<docker.Reply> = [list, docker.ok("/containers/a1/json", running.replace("\"running\"", "\"exited\""))]
+        let first = watch([before.clone()])?.own.services ?? []
+        assert [s.state.clone() for s in first] == ["running"]
+        let second = watch([before, after])?.own.services ?? []
+        assert [s.state.clone() for s in second] == ["stopped"]
+    }
+}
+
+test "Docker fails after a first good read" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let good = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
+        let seen = watch([good.clone(), broken()])?
+        assert seen.log == "services found: 1\ncannot read Docker: status 500 for $LIST\n"
+        let shown = web.servers(seen.own)
+        assert shown.warnings == [web.OLD_LIST]
+        assert (shown.servers[0].services ?? [])[0].name == "wiki"
+
+        // The log has one line per change, not one per reading.
+        let back = watch([good.clone(), good.clone(), broken(), broken(), good.clone(), good])?
+        assert back.log
+            == "services found: 1\ncannot read Docker: status 500 for $LIST\nDocker answers, services found: 1\n"
+        assert web.servers(back.own).warnings.is_empty()
+    }
+}
+
+test "Docker fails from the start" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let seen = watch([broken(), broken()])?
+        assert seen.log == "cannot read Docker: status 500 for $LIST\n"
+        let shown = web.servers(seen.own)
+        assert shown.warnings == [web.NO_LIST]
+        assert shown.servers[0].services.is_none()
+
+        let later = watch([broken(), [docker.ok(LIST, "[]")]])?
+        assert later.log.ends_with("\nDocker answers, services found: 0\n")
+        assert web.servers(later.own).warnings.is_empty()
+        assert later.own.services == .Some([])
+    }
+}
+
+test "the list follows Docker, and so does the name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let own = Shared.new_mutex(web.Own { name: "dash.example.lan", services: .None, ..new_own() })
+        defer own.release_mutex()
+        let settings = config.Config { url: "http://dash.example.lan" }
+        let dir = docker.socket_dir()?
+        defer dir.close_quiet()
+        let socket = dir.join("docker.sock")?
+        let limits = docker.Limits {}
+        provide { std.sys.Stdio.Capture } {
+            scope {
+                let following = fork { follow_docker(socket, limits, 10, settings, own)? }
+                defer following.cancel()
+                assert eventually(own) { now => now.docker_away }?
+                assert own.with_mutex { mut now => now.name.clone() } == "dash.example.lan"
+
+                let listener = std.sys.Unix.listen(socket, 8)?
+                defer std.sys.Net.close(move listener) ?? ()
+                let replies = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
+                replies.push(docker.ok("/info", r#"{"ID":"x","Containers":1,"Name":"server-a"}"#))
+                scope {
+                    let serving = fork { docker.serve_replies(listener, replies) ?? () }
+                    defer serving.cancel()
+                    assert eventually(own) { now => !now.docker_away && now.name == "server-a" }?
+                }
+                assert own.with_mutex { mut now => (now.services ?? []).len() } == 1
+            }
+        }
+    }
+}
+
+test "SERVER_NAME and DEFAULT_SCHEME win over the name from Docker and http" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let own = Shared.new_mutex(web.Own { services: .None, ..new_own() })
+        defer own.release_mutex()
+        let settings = config.Config {
+            url: "http://dash.example.lan",
+            name: .Some("server-a"),
+            default_scheme: .Https,
+        }
+        let replies = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
+        replies.push(docker.ok("/info", r#"{"Name":"server-b"}"#))
+        provide { std.sys.Stdio.Capture } {
+            docker.with_docker(replies) { socket =>
+                scope {
+                    let following = fork { follow_docker(socket, docker.Limits {}, 10, settings, own)? }
+                    defer following.cancel()
+                    // The name would come after the first list and before the second one.
+                    for _ in 0..2 {
+                        assert eventually(own) { now => now.services.is_some() }?
+                        own.with_mutex { mut now => { now.services = .None } }
+                    }
+                    assert eventually(own) { now => now.services.is_some() }?
+                }
+            }?
+        }
+        let now = own.with_mutex { mut now => now.clone() }
+        assert now.name == "server-a"
+        assert [s.urls.clone() for s in now.services ?? []] == [["https://wiki.example.lan"]]
+    }
+}
+
+/// Whether this becomes true within 5 seconds.
+@inline
+fn eventually(own: view Shared<Mutex<web.Own>>, is_so: web.Own -> bool) -> bool
+    needs { std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    for _ in 0..500 {
+        if (own.with_mutex { mut now => is_so(now) }) { return true }
+        std.tasks.sleep(std.time.millis(10))?
+    }
+    false
+}
+
+test "a Docker that does not tell the name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let own = Shared.new_mutex(web.Own { name: "dash.example.lan", ..new_own() })
+        defer own.release_mutex()
+        provide { std.sys.Stdio.Capture } {
+            let logged = Logged {}
+            docker.with_docker([docker.raw("/info", "HTTP/1.0 403 Forbidden\r\n\r\n")]) { socket =>
+                assert !read_name(socket, docker.Limits {}, own, mut logged)?
+                assert !read_name(socket, docker.Limits {}, own, mut logged)?
+            }?
+            assert std.sys.Stdio.Capture.stderr_text()?
+                == "cannot read the name of this machine from Docker, set SERVER_NAME: status 403 for /info\n"
+        }
+        assert own.with_mutex { mut now => now.name.clone() } == "dash.example.lan"
     }
 }
 
@@ -68,30 +262,66 @@ test "passwords stay out of the result and of the log" {
             good.replace("$secret\"", secret), good.replace("]", ""), "$good $secret",
         ]
         for body in bodies {
-            let log = log_of([
-                docker.ok("/containers/json?all=1", r#"[{"Id":"a1"}]"#), docker.ok("/containers/a1/json", body),
-            ])?
-            assert !log.is_empty()
-            assert !log.contains(secret)
+            let seen = watch([[docker.ok(LIST, r#"[{"Id":"a1"}]"#), docker.ok("/containers/a1/json", body)]])?
+            assert !seen.log.is_empty()
+            assert !seen.log.contains(secret)
+            assert !"${seen.own}".contains(secret)
         }
     }
 }
 
 test "a container with VIRTUAL_HOST_MULTIPORTS gives one warning" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let log = log_of([
-            docker.ok("/containers/json?all=1", r#"[{"Id":"a1"}]"#),
-            docker.ok("/containers/a1/json", docker.inspected(r#"["VIRTUAL_HOST=a.lan","VIRTUAL_HOST_MULTIPORTS=x"]"#, "{}")),
-        ])?
-        assert log == "wiki is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet\nservices found: 0\n"
+        let ports = one_container(r#"["VIRTUAL_HOST=a.lan","VIRTUAL_HOST_MULTIPORTS=x"]"#)
+        let seen = watch([ports.clone(), ports.clone(), broken(), ports])?
+        assert seen.log
+            == "wiki is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet\nservices found: 0\n"
+                .concat("cannot read Docker: status 500 for $LIST\nDocker answers, services found: 0\n")
     }
 }
 
-test "without Docker there is one line in the log" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { std.sys.Stdio.Capture } {
-            log_services("/tmp/hereabouts-no-such.sock", docker.Limits {})
-            assert std.sys.Stdio.Capture.stderr_text()? == "cannot read Docker: no connection (No such file or directory)\n"
-        }
+test "until Docker answers, the name is SERVER_NAME or the host of our address" {
+    let settings = config.Config { url: "http://dash.example.lan:8080" }
+    let own = own_at_start(settings)
+    assert own.name == "dash.example.lan"
+    assert own.url == "http://dash.example.lan:8080"
+    // Nobody knows the services yet, which is not the same as none (spec §7.4).
+    assert own.services.is_none()
+    assert own_at_start(config.Config { name: .Some("server-a"), ..settings }).name == "server-a"
+}
+
+/// The configuration from these variables, and the log.
+fn config_of(vars: std.sys.EnvMap) -> (Option<config.Config>, str) fails { std.Malformed } {
+    provide { std.sys.Env.Fixed(vars.clone()), std.sys.Stdio.Capture } {
+        (read_config(), std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "the configuration comes from the environment" {
+    provide { std.sys.Host } {
+        let vars = std.sys.EnvMap.from([
+            ("VIRTUAL_HOST", "other.example.lan"),
+            ("VIRTUAL_PATH", "/"),
+            ("SERVER_URL", "http://dash.example.lan"),
+            ("SERVER_NAME", "server-a"),
+            ("DEFAULT_SCHEME", "https"),
+            ("PEERS", "b.example.lan"),
+        ])?
+        assert config_of(vars)? == (Option.Some(config.Config {
+            url: "http://dash.example.lan",
+            name: .Some("server-a"),
+            default_scheme: .Https,
+            peers: ["http://b.example.lan"],
+        }), "")
+    }
+}
+
+test "a configuration that does not work is one line in the log" {
+    provide { std.sys.Host } {
+        let vars = std.sys.EnvMap.from([("VIRTUAL_HOST", "dash.example.lan"), ("DEFAULT_SCHEME", "ftp")])?
+        assert config_of(vars)? == (Option.None, "cannot start: DEFAULT_SCHEME is ftp: set it to http or https\n")
+
+        let bytes = std.sys.EnvMap.empty().set_bytes(b"SERVER_NAME", b"\xff")?
+        assert config_of(bytes)? == (Option.None, "cannot start: SERVER_NAME is not valid UTF-8\n")
     }
 }

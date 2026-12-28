@@ -1,0 +1,84 @@
+namespace hereabouts.address
+
+fn problem(text: str) -> Option<BadAddress> {
+    try { let _ = canonical(text)?; .None } catch { e => .Some(e) }
+}
+
+test "canonical forms" {
+    let cases = [
+        // The three that are one address (spec §8.3).
+        ("http://Dash.example.lan:80/", "http://dash.example.lan"),
+        ("dash.example.lan", "http://dash.example.lan"),
+        ("http://dash.example.lan", "http://dash.example.lan"),
+        ("  dash.example.lan \n", "http://dash.example.lan"),
+        ("HTTP://DASH.EXAMPLE.LAN", "http://dash.example.lan"),
+        ("dash.example.lan/", "http://dash.example.lan"),
+        ("dash.example.lan:8080", "http://dash.example.lan:8080"),
+        ("http://dash.example.lan:8080/", "http://dash.example.lan:8080"),
+        ("dash.example.lan:0080", "http://dash.example.lan"),
+        ("dash.example.lan:65535", "http://dash.example.lan:65535"),
+        ("http://dash.example.lan:443", "http://dash.example.lan:443"),
+        ("192.0.2.10", "http://192.0.2.10"),
+        ("192.0.2.10:8080", "http://192.0.2.10:8080"),
+        ("my_dash", "http://my_dash"),
+        ("http://[2001:DB8:0::1]:80/", "http://[2001:db8::1]"),
+        ("[2001:db8::1]:8080", "http://[2001:db8::1]:8080"),
+    ]
+    for (text, want) in cases { assert canonical(text)? == want }
+}
+
+test "a canonical address is its own canonical form" {
+    for text in ["Dash.example.lan:80/", "dash.example.lan:8080", "[2001:db8::1]:8080"] {
+        let once = canonical(text)?
+        assert canonical(once)? == once
+    }
+}
+
+test "what is not the address of a dashboard" {
+    let cases = [
+        ("", BadAddress.Empty),
+        ("  ", BadAddress.Empty),
+        ("https://dash.example.lan", BadAddress.Https),
+        ("HTTPS://dash.example.lan:80/", BadAddress.Https),
+        ("ftp://dash.example.lan", BadAddress.Scheme),
+        ("javascript://dash.example.lan", BadAddress.Scheme),
+        ("http://dash.example.lan/page", BadAddress.Path),
+        ("dash.example.lan/page/", BadAddress.Path),
+        ("dash.example.lan//", BadAddress.Path),
+        ("dash.example.lan?a=b", BadAddress.Query),
+        ("http://dash.example.lan/?a=b", BadAddress.Query),
+        ("dash.example.lan#top", BadAddress.Query),
+        ("http://someone@dash.example.lan", BadAddress.User),
+        ("someone:secret@dash.example.lan", BadAddress.User),
+        ("*.example.lan", BadAddress.Wildcard),
+        ("dash.*", BadAddress.Wildcard),
+        ("http://", BadAddress.Host),
+        (":8080", BadAddress.Host),
+        ("dash board", BadAddress.Host),
+        ("dash..example.lan", BadAddress.Host),
+        ("~^dash", BadAddress.Host),
+        ("dash\"board", BadAddress.Host),
+        ("javascript:alert(1)", BadAddress.Port),
+        ("2001:db8::1", BadAddress.Port),
+        ("[2001:db8::1", BadAddress.Host),
+        ("[dash]", BadAddress.Host),
+        ("[2001:db8::1]x", BadAddress.Host),
+        ("dash.example.lan:", BadAddress.Port),
+        ("dash.example.lan:0", BadAddress.Port),
+        ("dash.example.lan:65536", BadAddress.Port),
+        ("dash.example.lan:+80", BadAddress.Port),
+        ("dash.example.lan:99999999999999999999999", BadAddress.Port),
+        ("dash.example.lan:80:80", BadAddress.Port),
+    ]
+    for (text, want) in cases { assert problem(text) == .Some(want) }
+}
+
+test "https says that dashboards talk over http" {
+    assert BadAddress.Https.text() == "starts with https://, but dashboards talk over http"
+}
+
+test "the host of an address has no port" {
+    assert host("http://dash.example.lan") == "dash.example.lan"
+    assert host("http://dash.example.lan:8080") == "dash.example.lan"
+    assert host("http://[2001:db8::1]:8080") == "[2001:db8::1]"
+}

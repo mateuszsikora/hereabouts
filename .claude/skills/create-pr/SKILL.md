@@ -53,6 +53,7 @@ Stage new files by name first, because `check-refs.py` reads only what Git track
 | anything | `python3 scripts/check-refs.py` and `scripts/check-private.sh` |
 | `scripts/`, `.githooks/` | `python3 -m unittest discover -s scripts/tests` |
 | the program | `blood check`, `blood lint`, `blood test` |
+| `web/` | the same, and `node --test web/script_tests.mjs` |
 
 Read the hints of `check-refs.py`; a hint can be a wrong number. Write down what each command showed. Only that goes under Verification.
 
