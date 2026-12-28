@@ -14,7 +14,7 @@ A chain a → b → c is enough: the servers tell each other about the rest. It 
 
 ### 1.2 What version 1 covers
 
-- Services behind nginx-proxy.
+- Services behind nginx-proxy, also several in one container with `VIRTUAL_HOST_MULTIPORTS`.
 - A trusted local network, without a login.
 - Dashboards talk to each other over plain HTTP. Links to services may be `https`.
 
@@ -28,15 +28,13 @@ A chain a → b → c is enough: the servers tell each other about the rest. It 
 - managing containers;
 - 32-bit ARM, because Blood does not support it.
 
-`VIRTUAL_HOST_MULTIPORTS` comes first after version 1 (#17).
-
 ### 1.4 Known limitations
 
 - A link works only if the browser can reach the service.
 - When the only server between two others fails, the servers behind it look dead.
 - A server that lost power looks alive for about 15 minutes, then the page says when it was last seen. Through intermediaries the news can take 5 minutes more per hop.
 - The container must be able to resolve the names of the other dashboards. `.local` names do not work, and Compose sometimes needs `dns:`.
-- Links are wrong when nginx-proxy listens on a port other than 80 and 443.
+- Links are wrong when nginx-proxy listens on a port other than 80 and 443, also when only one container or host has such an external port.
 - Anyone on the local network can add a fake server or replace an entry. This is accepted in a trusted network.
 - The container needs `docker.sock` and runs as root, like nginx-proxy (§9.3).
 
@@ -66,14 +64,25 @@ These are read from the container of the service:
 | `LETSENCRYPT_HOST` | `https` for the names listed in it |
 | `CERT_NAME` | `https` for all names of the container |
 | `HTTPS_METHOD=nohttps` | `http`, whatever else would say `https` |
-| `VIRTUAL_HOST_MULTIPORTS` | not supported yet: the container is not shown, with one warning in the log. nginx-proxy lets it override `VIRTUAL_HOST`, so there is no fallback to that |
+| `VIRTUAL_HOST_MULTIPORTS` | YAML or JSON with host → path → settings; one address per host and path. It replaces `VIRTUAL_HOST` and `VIRTUAL_PATH` completely |
 | label `hereabouts.hide=true` | the container is ignored |
 | label `hereabouts.name=…` | the name on the list |
 
 - Without any of these, the scheme is `DEFAULT_SCHEME` (§8.1).
 - `VIRTUAL_PROTO` is ignored: it is the protocol between the proxy and the container.
-- A container without `VIRTUAL_HOST` is not a service.
+- A container without `VIRTUAL_HOST` and `VIRTUAL_HOST_MULTIPORTS` is not a service.
 - Containers with the label `hereabouts.dashboard=true` are ignored. Our own image carries it, so a dashboard never lists itself.
+
+For `VIRTUAL_HOST_MULTIPORTS` the behaviour of nginx-proxy 1.11.9 decides: an address that works there is on the list.
+
+- A host without anything under it has the path `/`. A path without settings is valid, and the settings (`port`, `proto`, `dest`) do not matter for a link.
+- Only a key that starts with `/` or `~` is a path. Everything else under a host is ignored, such as `external_http_port` and `external_https_port`. A host that has only such keys has no address, because nginx-proxy answers 404 for it.
+- Hosts and paths are text, also when YAML has another type for the word, such as `on` or `1`.
+- YAML aliases (`*name`) and merge keys (`<<`, with one map or a list of them) are resolved. What is written out wins over what is merged, and in a list the first map wins. An alias that is a key itself needs a space before the colon (`*name :`).
+- Of several YAML documents the first one counts.
+- A key that is there twice costs only the map around it, as in nginx-proxy: a path twice loses its host, a setting twice loses its path, and a host twice loses everything.
+- When the value cannot be read, the container is not shown, and the log has one warning with its name, but not the value. There is no fallback to `VIRTUAL_HOST`, because nginx-proxy has none either. This covers broken YAML, a value without the name of any host, and anything but a map where hosts, paths, settings or merged maps belong. One such mistake costs the whole value, even where nginx-proxy keeps the hosts in front of it.
+- The work is limited, because a few lines with aliases can stand for gigabytes. A value above 128 KiB, with which Linux starts no program, or one that stands for more than 1 MiB counts as one that cannot be read. Every key, address and map in it counts 100 bytes and its text, so a few thousand addresses fit.
 
 A service has links (`urls`) and patterns (`patterns`). A pattern is an address that cannot be a link:
 

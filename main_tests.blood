@@ -490,12 +490,12 @@ test "passwords stay out of the result and of the log" {
     }
 }
 
-test "a container with VIRTUAL_HOST_MULTIPORTS gives one warning" {
+test "a VIRTUAL_HOST_MULTIPORTS that cannot be read gives one warning" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let ports = one_container(r#"["VIRTUAL_HOST=a.lan","VIRTUAL_HOST_MULTIPORTS=x"]"#)
         let seen = watch([ports.clone(), ports.clone(), broken(), ports])?
         assert seen.log
-            == "wiki is not shown: VIRTUAL_HOST_MULTIPORTS is not supported yet\nservices found: 0\n"
+            == "wiki is not shown: its VIRTUAL_HOST_MULTIPORTS cannot be read\nservices found: 0\n"
                 .concat("cannot read Docker: status 500 for $LIST\nDocker answers, services found: 0\n")
     }
 }

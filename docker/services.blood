@@ -33,7 +33,7 @@ priv struct Found { addresses: Addresses, name: Name, state: State }
 fn services(containers: Vec<Container>, default_scheme: Scheme) -> Vec<Service> {
     let found: Vec<Found> = []
     for container in containers {
-        if is_ignored(container) || container.multiports { continue }
+        if is_ignored(container) { continue }
         let addresses = addresses_of(container, default_scheme)
         if addresses.urls.is_empty() && addresses.patterns.is_empty() { continue }
         add(mut found, Found { addresses, name: name_of(container), state: state_of(container) })
@@ -48,9 +48,10 @@ fn services(containers: Vec<Container>, default_scheme: Scheme) -> Vec<Service> 
     list
 }
 
-/// Names of the containers that are missing on the list because of `VIRTUAL_HOST_MULTIPORTS`.
-fn unsupported(containers: Vec<Container>) -> Vec<str> {
-    let names = [c.name.clone() for c in containers if c.multiports && !is_ignored(c)]
+/// Names of the containers that are missing on the list because nobody can read their
+/// `VIRTUAL_HOST_MULTIPORTS`.
+fn unreadable(containers: Vec<Container>) -> Vec<str> {
+    let names = [c.name.clone() for c in containers if c.multiports == .Unreadable && !is_ignored(c)]
     names.sort()
     names
 }
@@ -69,12 +70,25 @@ priv fn add(mut found: Vec<Found>, move new: Found) {
     found.push(move new)
 }
 
+/// What the proxy has for a container: `VIRTUAL_HOST_MULTIPORTS` replaces `VIRTUAL_HOST` and
+/// `VIRTUAL_PATH` completely.
+priv fn hosts_and_paths(container: Container) -> Vec<Address> {
+    match container.multiports {
+        .NotSet => [
+            Address { host: host.clone(), path: container.virtual_path.clone() } for host in names_in(container.virtual_host)
+        ],
+        .Unreadable => [],
+        .Addresses(addresses) => addresses.clone(),
+    }
+}
+
 priv fn addresses_of(container: Container, default_scheme: Scheme) -> Addresses {
     let certified = names_in(container.letsencrypt_host)
-    let path = if container.virtual_path == "/" { "" } else { container.virtual_path.clone() }
     let urls: Vec<str> = []
     let patterns: Vec<str> = []
-    for host in names_in(container.virtual_host) {
+    for address in hosts_and_paths(container) {
+        let host = address.host.clone()
+        let path = if address.path == "/" { "" } else { address.path.clone() }
         if is_host_name(host) && is_plain_path(path) {
             let https = if container.https_method == "nohttps" {
                 false

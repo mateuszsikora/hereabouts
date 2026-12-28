@@ -18,8 +18,16 @@ test "every variable that counts is read, and no other" {
 }
 
 test "VIRTUAL_HOST_MULTIPORTS counts even when it is empty" {
-    assert parse_container(inspected(r#"["VIRTUAL_HOST_MULTIPORTS="]"#, "null"))?.multiports
-    assert !parse_container(inspected(r#"["VIRTUAL_HOST_MULTIPORTS"]"#, "null"))?.multiports
+    let set = inspected(r#"["VIRTUAL_HOST_MULTIPORTS="]"#, "null")
+    assert parse_container(set)?.multiports == .Unreadable
+    let not_set = inspected(r#"["VIRTUAL_HOST_MULTIPORTS"]"#, "null")
+    assert parse_container(not_set)?.multiports == .NotSet
+}
+
+test "the first line of VIRTUAL_HOST_MULTIPORTS keeps its spaces" {
+    let json = inspected(r#"["VIRTUAL_HOST_MULTIPORTS=  a.lan:\n    /x=y:\n  b.lan:\n"]"#, "null")
+    assert parse_container(json)?.multiports
+        == .Addresses([Address { host: "a.lan", path: "/x=y" }, Address { host: "b.lan" }])
 }
 
 test "every label that counts is read" {

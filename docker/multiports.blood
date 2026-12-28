@@ -1,0 +1,205 @@
+/// `VIRTUAL_HOST_MULTIPORTS`: YAML or JSON with host → path → settings (spec §2.1). What is odd here
+/// follows nginx-proxy 1.11.9, so that a link exists only where the proxy has one too.
+namespace hereabouts.docker
+
+/// One host with one path. The path is empty or `/` for the whole host.
+@derive(Eq, Show)
+struct Address { host: str, path: str = "" }
+
+/// Linux starts no program with a longer variable, so a longer one never belongs to a service.
+const LONGEST_VARIABLE: u64 = 131_072
+
+/// Host, path and settings are 3 levels, and the document is one more.
+const DEEPEST_YAML: u64 = 16
+
+/// How much one value may stand for, because a few lines with aliases can stand for gigabytes: this
+/// many bytes of keys and addresses, where each key, address, map and merged item costs
+/// `COST_OF_ONE` more. So nothing has more than about 10,000 of them, and a map that contains itself
+/// comes to an end.
+const MOST_BYTES: u64 = 1_048_576
+const COST_OF_ONE: u64 = 100
+
+/// How many bytes are parsed in all, when lines have to be moved and the value is parsed again.
+const MOST_PARSED: u64 = 4_194_304
+
+/// A key as text, with its value. The value is never an alias.
+priv struct Entry { key: str, value: yaml.NodeId }
+
+/// Every host with every path of it. What the settings of a path say does not matter for a link.
+fn addresses_in(variable: str) -> Vec<Address> fails { Unreadable } {
+    let doc = parsed(variable)?
+    // The first document. nginx-proxy ignores the others.
+    let .Some(root) = doc.root_id() else { fail Unreadable {} }
+    if doc.kind(root) != .Map { fail Unreadable {} }
+    let budget = MOST_BYTES
+    let .Some(hosts) = entries_of(doc, root, mut budget)? else { fail Unreadable {} }
+    let addresses: Vec<Address> = []
+    let any = false
+    for host in hosts {
+        let .Some(paths) = paths_of(doc, host.value, mut budget)? else { continue }
+        let name = host.key.trim()
+        if name.is_empty() { continue }
+        any = true
+        for path in move paths {
+            spend(mut budget, name.len() + path.len())?
+            addresses.push(Address { host: name.clone(), path })
+        }
+    }
+    // nginx-proxy takes a value without any host for a mistake too.
+    if !any { fail Unreadable {} }
+    addresses
+}
+
+/// Blood's `yaml` wants every line inside `{ }`, `[ ]` and quotes deeper than the line around them, as
+/// YAML 1.2 does. The parser of nginx-proxy does not, and people write the closing `}` under the start
+/// of its line. So a line that is refused for this gets more spaces, which mean nothing in there. The
+/// parser says which line, and a value that it can read stays as it is.
+priv fn parsed(variable: str) -> yaml.Doc fails { Unreadable } {
+    let options = yaml.Options {
+        max_input_bytes: LONGEST_VARIABLE,
+        max_depth: DEEPEST_YAML,
+        validate_aliases: true,
+    }
+    let text = variable.clone()
+    let left = MOST_PARSED
+    while true {
+        let error = match (try yaml.parse_all_with(text, options)) {
+            .Ok(doc) => return doc,
+            .Err(error) => error,
+        }
+        if !error.msg.ends_with("not indented enough") || text.len() > left { fail Unreadable {} }
+        left -= text.len()
+        text = with_deeper_line(text, error.offset)?
+    }
+    fail Unreadable {}
+}
+
+/// The text with more spaces at the start of the line that `offset` is in, which is where the first
+/// word of that line begins.
+priv fn with_deeper_line(text: str, offset: u64) -> str fails { Unreadable } {
+    if offset > text.len() { fail Unreadable {} }
+    let before = text[0..offset].trim()
+    // The parser of nginx-proxy refuses a tab in front of a line that follows text without quotes,
+    // such as the one after `"port": 80`.
+    let ends_text = !before.is_empty() && match before.byte(before.len() - 1) {
+        '{' | '}' | '[' | ']' | ',' | ':' | '"' | '\'' => false,
+        _ => true,
+    }
+    let start = offset
+    let has_tab = false
+    while start > 0 && is_blank(text.byte(start - 1)) {
+        start -= 1
+        if text.byte(start) == '\t' { has_tab = true }
+    }
+    if ends_text && has_tab { fail Unreadable {} }
+    start = offset
+    while start > 0 && text.byte(start - 1) != '\n' && text.byte(start - 1) != '\r' { start -= 1 }
+    "${text[0..start]}                                ${text[start..text.len()]}"
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// The paths of a host, or `.None` when nginx-proxy drops the host, because a key is there twice.
+priv fn paths_of(doc: yaml.Doc, host: yaml.NodeId, mut budget: u64) -> Option<Vec<str>> fails { Unreadable } {
+    if is_empty(doc, host) { return .Some([""]) }
+    if doc.kind(host) != .Map { fail Unreadable {} }
+    let .Some(entries) = entries_of(doc, host, mut budget)? else { return .None }
+    let paths: Vec<str> = []
+    let any = false
+    for entry in entries {
+        // A path with the same setting twice is dropped as well.
+        if doc.kind(entry.value) == .Map && own_entries(doc, entry.value, mut budget)?.is_none() { continue }
+        any = true
+        // Everything else belongs to the host, such as `external_http_port`. A host with nothing but
+        // that has no path in nginx-proxy, which answers 404 for it.
+        if !entry.key.starts_with("/") && !entry.key.starts_with("~") { continue }
+        // With `/: 80` or `port:80` as settings nginx-proxy stops working for every container.
+        if doc.kind(entry.value) != .Map && !is_empty(doc, entry.value) { fail Unreadable {} }
+        paths.push(entry.key.clone())
+    }
+    if any { .Some(paths) } else { .Some([""]) }
+}
+
+/// The entries of a map together with those that `<<` merges into it: what is written in the map
+/// itself wins, then what is merged first. `.None` when a key is there twice.
+priv fn entries_of(doc: yaml.Doc, map: yaml.NodeId, mut budget: u64) -> Option<Vec<Entry>> fails { Unreadable } {
+    let entries: Vec<Entry> = []
+    let seen: Set<str> = Set.new<str>()
+    // A stack and no recursion, because one map can merge the next one thousands of times.
+    let open: Vec<yaml.NodeId> = [map]
+    while !open.is_empty() {
+        let one = open.pop() ?? break
+        let .Some(own) = own_entries(doc, one, mut budget)? else {
+            if one == map { return .None }
+            continue
+        }
+        for entry in own {
+            if entry.key == MERGE {
+                let sources = merged_by(doc, entry.value, mut budget)?
+                while !sources.is_empty() { open.push(sources.pop() ?? break) }
+            } else if seen.insert(entry.key.clone()) {
+                entries.push(Entry { key: entry.key.clone(), value: entry.value })
+            }
+        }
+    }
+    .Some(entries)
+}
+
+priv const MERGE: str = "<<"
+
+/// The maps that `<<` names: one, or a list of them.
+priv fn merged_by(doc: yaml.Doc, value: yaml.NodeId, mut budget: u64) -> Vec<yaml.NodeId> fails { Unreadable } {
+    let sources: Vec<yaml.NodeId> = []
+    if doc.kind(value) == .Map {
+        sources.push(value)
+    } else if doc.kind(value) == .Seq {
+        let next = doc.first_child(value)
+        while next is .Some(item) {
+            spend(mut budget, 0)?
+            sources.push(target_of(doc, item)?)
+            next = doc.next_child(value, item)
+        }
+    } else {
+        fail Unreadable {}
+    }
+    for source in sources {
+        if doc.kind(source) != .Map { fail Unreadable {} }
+    }
+    sources
+}
+
+/// The entries that are written in a map, or `.None` when a key is there twice.
+priv fn own_entries(doc: yaml.Doc, map: yaml.NodeId, mut budget: u64) -> Option<Vec<Entry>> fails { Unreadable } {
+    spend(mut budget, 0)?
+    let entries: Vec<Entry> = []
+    let seen: Set<str> = Set.new<str>()
+    let next = doc.first_child(map)
+    while next is .Some(key) {
+        let .Some(value) = doc.next_child(map, key) else { fail Unreadable {} }
+        // As it is written, also when YAML has another type for it, such as `on` or `1`.
+        let .Some(text) = doc.as_str(target_of(doc, key)?) else { fail Unreadable {} }
+        spend(mut budget, text.len())?
+        if !seen.insert(text.clone()) { return .None }
+        entries.push(Entry { key: text, value: target_of(doc, value)? })
+        next = doc.next_child(map, value)
+    }
+    .Some(entries)
+}
+
+priv fn target_of(doc: yaml.Doc, node: yaml.NodeId) -> yaml.NodeId fails { Unreadable } {
+    let .Some(target) = doc.resolve(node) else { fail Unreadable {} }
+    target
+}
+
+priv fn spend(mut budget: u64, bytes: u64) fails { Unreadable } {
+    if bytes + COST_OF_ONE > budget { fail Unreadable {} }
+    budget -= bytes + COST_OF_ONE
+}
+
+priv fn is_empty(doc: yaml.Doc, value: yaml.NodeId) -> bool {
+    match doc.kind(value) {
+        .Map | .Seq => doc.child_count(value) == 0,
+        .Scalar => doc.is_null(value) || doc.as_bytes(value).len == 0,
+        _ => false,
+    }
+}
