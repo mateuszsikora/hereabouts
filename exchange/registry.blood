@@ -1,0 +1,366 @@
+/// Which version of an entry wins, which servers are alive, and what is shown and passed on
+/// (spec §3, §6.1). Without network, disk or clock: time is always a parameter.
+///
+/// `now` is our monotonic clock, in nanoseconds, and measures every age. `wall_ms` is the time of
+/// day, in milliseconds, and becomes our own `time`, nothing else. A clock that jumps must not
+/// declare every server dead.
+namespace hereabouts.exchange
+
+const MINUTE_NS: u64 = 60_000_000_000
+const STALE_NS: u64 = 15 * MINUTE_NS
+const DEAD_NS: u64 = 60 * MINUTE_NS
+const REMOVED_NS: u64 = 7 * 24 * 60 * MINUTE_NS
+
+/// So long after our start, a higher `time` of our own means that our clock went back.
+priv const JUST_STARTED_NS: u64 = 15 * MINUTE_NS
+/// Between two reactions to our own entry, so that no loop can arise.
+priv const REACT_EVERY_NS: u64 = MINUTE_NS
+/// Between two rises that together show that a server is alive.
+priv const PROOF_NS: u64 = 5 * MINUTE_NS
+
+struct Registry {
+    own_id: str,
+    /// In the canonical form.
+    own_url: str,
+    started: u64,
+    /// `.None` until it is published for the first time.
+    priv own: Option<Own> = .None,
+    /// The highest `time` that our ID is known to have had.
+    priv own_time: u64 = 0,
+    priv reacted: Option<u64> = .None,
+    priv conflict: Option<Warning> = .None,
+    /// By ID, our own entry included.
+    priv known: Map<str, Known>,
+}
+
+priv struct Known {
+    entry: Entry,
+    /// Since when we know this ID with this address.
+    known_since: u64,
+    /// When we saw the last rise. The first sight counts as one (spec §6.1).
+    risen: u64,
+    /// The rises of the last `PROOF_NS`, and in front of them the one before, when there is one.
+    rises: Vec<u64>,
+}
+
+/// What comes with the entries of a message.
+struct Arrival {
+    /// The `from` of the message when it is an answer. In a request it must stay `.None`: both
+    /// sides would draw a new ID otherwise.
+    answer_from: Option<str> = .None,
+    /// A new random ID, in case ours turns out to be taken.
+    spare_id: str,
+    wall_ms: u64,
+    now: u64,
+}
+
+@derive(Eq, Show)
+struct Applied {
+    /// The servers whose entry has new content (spec §3.6).
+    changed: Vec<str> = [],
+    /// Our own entry has a new time, a new ID or both. Send it to everyone.
+    resend_own: bool = false,
+    /// Our ID was taken, and this is the new one: store it and log an error.
+    new_id: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Show)
+enum Status { Available, Stale, Dead }
+
+@derive(Eq, Show)
+struct View { servers: Vec<KnownServer>, warnings: Vec<Warning> }
+
+@derive(Eq, Show)
+struct KnownServer {
+    id: str,
+    /// The host of the address when the entry has no name.
+    name: str,
+    url: str,
+    is_self: bool,
+    status: Status,
+    /// Since the last rise. 0 for ourselves.
+    last_seen_seconds: u64,
+    truncated: bool,
+    /// `.None` when the entry does not say. All `unknown` when the server is dead. For ourselves
+    /// this is the settled list; our own page shows the current one (spec §2.8), from `web.Own`.
+    services: Option<Vec<hereabouts.docker.Service>>,
+}
+
+@derive(Eq, Show)
+enum Warning {
+    /// Live servers that all say they are at one address (spec §3.5).
+    SharedAddress { url: str, ids: Vec<str> },
+    /// Another server, at `url`, has the ID that was ours until now (spec §3.4). It stays until
+    /// the program stops.
+    TakenId { old_id: str, url: str },
+}
+
+@derive(Eq, Show)
+struct Outgoing { id: str, raw: str }
+
+/// The address of a server that is forgotten.
+@derive(Eq, Show)
+struct Forgotten { id: str, url: str }
+
+/// What the rule about two IDs with one address says (spec §3.5).
+priv struct Addresses { hidden: Set<str>, shared: Vec<Warning> }
+
+/// `own_url` is in the canonical form.
+fn Registry.new(own_id: str, own_url: str, now: u64) -> Registry {
+    Registry { own_id: own_id.clone(), own_url: own_url.clone(), started: now, known: Map.new() }
+}
+
+/// Sets our own entry, with a new time.
+fn Registry.publish_own(mut r: Registry, move own: Own, wall_ms: u64, now: u64) {
+    r.own = .Some(move own)
+    r.stamp_own(wall_ms, now)
+}
+
+/// Merges the entries of one message (spec §3).
+fn Registry.apply(mut r: Registry, move entries: Vec<Entry>, arrival: Arrival) -> Applied {
+    let applied = Applied {}
+    for entry in move entries {
+        if entry.id == r.own_id && !r.own_came_back(entry, arrival, mut applied) { continue }
+        let id = entry.id.clone()
+        if r.merge(move entry, arrival.now) && !applied.changed.contains(id) { applied.changed.push(id) }
+    }
+    applied
+}
+
+/// The servers that the page shows, sorted by ID, and its warnings about them.
+fn Registry.view(r: Registry, now: u64) -> View {
+    let addresses = r.addresses(now)
+    let servers: Vec<KnownServer> = []
+    for id in r.ids(now) {
+        if addresses.hidden.contains(id) { continue }
+        if r.known.get_view(id) is .Some(known) { servers.push(r.shown(known, now)) }
+    }
+    let warnings = addresses.shared.clone()
+    if r.conflict is .Some(conflict) { warnings.push(conflict.clone()) }
+    View { servers, warnings }
+}
+
+/// The entries for a message: ours first, the others sorted by ID. `receiver` is the server that
+/// the message is for, when we know its ID. It always gets its own entry, so that one with a wrong
+/// clock learns its last time (spec §4.1).
+fn Registry.outgoing(r: Registry, receiver: Option<str>, now: u64) -> Vec<Outgoing> {
+    let hidden = r.addresses(now).hidden
+    let own: Vec<Outgoing> = []
+    let others: Vec<Outgoing> = []
+    for id in r.ids(now) {
+        let .Some(known) = r.known.get_view(id) else { continue }
+        let one = Outgoing { id: id.clone(), raw: known.entry.raw.clone() }
+        if id == r.own_id {
+            own.push(move one)
+        } else if receiver == .Some(id.clone()) || (known.age(now) < DEAD_NS && !hidden.contains(id)) {
+            others.push(move one)
+        }
+    }
+    own.append_move(move others)
+    own
+}
+
+/// Forgets the servers without a rise for 7 days, and says whose address to forget (spec §6.1).
+fn Registry.expire(mut r: Registry, now: u64) -> Vec<Forgotten> {
+    let forgotten: Vec<Forgotten> = []
+    for id in r.known.keys() {
+        let .Some(known) = r.known.get_view(id) else { continue }
+        if !r.is_forgotten(known, now) { continue }
+        forgotten.push(Forgotten { id: id.clone(), url: known.entry.content.url.clone() })
+    }
+    for one in forgotten { let _ = r.known.remove(one.id) }
+    forgotten
+}
+
+/// Our ID arrived (spec §3.4). True when it is no longer ours, and the entry is to be merged like
+/// that of any other server.
+priv fn Registry.own_came_back(mut r: Registry, entry: Entry, arrival: Arrival, mut applied: Applied) -> bool {
+    let elsewhere = entry.content.url != r.own_url
+    let clone_answers = elsewhere && arrival.answer_from == .Some(entry.id.clone())
+    if !clone_answers && r.own.is_none() {
+        // Without an entry of our own, nothing says whether this one is newer or only old. When it
+        // is from another server, it comes again after we have published ours.
+        if !elsewhere { r.own_time = std.num.max(r.own_time, entry.time) }
+        return false
+    }
+    if !clone_answers && !r.is_news_about_us(entry) { return false }
+
+    let clock_went_back = !elsewhere && since(r.started, arrival.now) <= JUST_STARTED_NS
+    if clock_went_back { r.own_time = std.num.max(r.own_time, entry.time) }
+    if r.reacted is .Some(reacted) && since(reacted, arrival.now) < REACT_EVERY_NS { return false }
+    r.reacted = .Some(arrival.now)
+    applied.resend_own = r.own.is_some()
+    if !clock_went_back {
+        r.conflict = .Some(.TakenId { old_id: r.own_id.clone(), url: entry.content.url.clone() })
+        let _ = r.known.remove(r.own_id)
+        r.own_id = arrival.spare_id.clone()
+        // Nobody knows the new ID, so it has no earlier time.
+        r.own_time = 0
+        applied.new_id = .Some(r.own_id.clone())
+    }
+    r.stamp_own(arrival.wall_ms, arrival.now)
+    !clock_went_back
+}
+
+/// Something that we did not send, and not only an older version of ours.
+priv fn Registry.is_news_about_us(r: Registry, entry: Entry) -> bool {
+    let .Some(ours) = r.known.get_view(r.own_id) else { return false }
+    entry.time > ours.entry.time || (entry.time == ours.entry.time && entry.raw != ours.entry.raw)
+}
+
+/// Our own time never goes back (spec §3.3). At the highest time that an entry can have it stays
+/// where it is. Others then keep what they have, and when that comes back we draw a new ID.
+priv fn Registry.stamp_own(mut r: Registry, wall_ms: u64, now: u64) {
+    let .Some(own) = r.own.clone() else { return }
+    r.own_time = std.num.min(std.num.max(wall_ms, r.own_time + 1), MAX_TIME)
+    let _ = r.set(write(r.own_id, r.own_time, r.own_url, own), true, now)
+}
+
+/// Higher `time` wins, and with the same `time` the greater bytes (spec §3.2). True when that
+/// gave the server new content.
+priv fn Registry.merge(mut r: Registry, move entry: Entry, now: u64) -> bool {
+    let rise = true
+    if r.known.get_view(entry.id) is .Some(known) {
+        let ours = known.entry.time
+        if entry.time < ours || (entry.time == ours && entry.raw <= known.entry.raw) { return false }
+        rise = entry.time > ours
+    }
+    r.set(move entry, rise, now)
+}
+
+/// True when the content is new (spec §3.6).
+priv fn Registry.set(mut r: Registry, move entry: Entry, rise: bool, now: u64) -> bool {
+    let id = entry.id.clone()
+    let changed = true
+    if !r.known.contains(id) {
+        r.known.insert(move id, Known { entry: move entry, known_since: now, risen: now, rises: [now] })
+        return true
+    }
+    let _ = r.known.modify(id) { mut known =>
+        changed = known.entry.content != entry.content
+        if known.entry.content.url != entry.content.url { known.known_since = now }
+        if rise { known.rise(now) }
+        known.entry = entry.clone()
+    }
+    changed
+}
+
+priv fn Known.rise(mut known: Known, now: u64) {
+    // One message can have many versions.
+    if known.risen == now { return }
+    known.risen = now
+    known.rises.push(now)
+    let old = 0u64
+    for i in 1..known.rises.len() {
+        if since(known.rises[i], now) >= PROOF_NS { old = i }
+    }
+    if old > 0 { known.rises = known.rises.slice(old, known.rises.len()) }
+}
+
+priv fn Known.age(known: Known, now: u64) -> u64 { since(known.risen, now) }
+
+/// It rose at least twice after `start`, with enough time between the first and the last rise.
+priv fn Known.is_proven_since(known: Known, start: u64) -> bool {
+    let .Some(first) = known.rises.get_view(0) else { return false }
+    first > start && since(first, known.risen) >= PROOF_NS
+}
+
+priv fn Registry.is_forgotten(r: Registry, known: Known, now: u64) -> bool {
+    known.entry.id != r.own_id && known.age(now) >= REMOVED_NS
+}
+
+/// The IDs that are not forgotten, sorted.
+priv fn Registry.ids(r: Registry, now: u64) -> Vec<str> {
+    let ids = [known.entry.id.clone() for known in r.known.values_view() if !r.is_forgotten(known, now)]
+    ids.sort()
+    ids
+}
+
+priv fn Registry.addresses(r: Registry, now: u64) -> Addresses {
+    let at: Map<str, Vec<str>> = Map.new()
+    for id in r.ids(now) {
+        if r.known.get_view(id) is .Some(known) { at.push_entry(known.entry.content.url.clone(), id.clone()) }
+    }
+    let all = Addresses { hidden: Set.new(), shared: [] }
+    let urls = at.keys()
+    urls.sort()
+    for url in move urls {
+        let .Some(ids) = at.get_view(url) else { continue }
+        let alive = r.alive_together(ids, now)
+        let winner = r.winner(url, ids)
+        for id in ids {
+            if id != winner && !alive.contains(id) { let _ = all.hidden.insert(id.clone()) }
+        }
+        if !alive.is_empty() { all.shared.push(.SharedAddress { url, ids: move alive }) }
+    }
+    all
+}
+
+/// Those of `ids`, all at one address, that run next to another one of them.
+priv fn Registry.alive_together(r: Registry, ids: Vec<str>, now: u64) -> Vec<str> {
+    // Hardly any address gets past this, so the pairs below stay few, whatever others send.
+    let running = [id.clone() for id in ids if r.is_running(id, now)]
+    [id.clone() for id in running if running.any { other => other != id && r.are_both_running(id, other) }]
+}
+
+priv fn Registry.is_running(r: Registry, id: str, now: u64) -> bool {
+    let .Some(known) = r.known.get_view(id) else { return false }
+    known.age(now) < STALE_NS && known.is_proven_since(known.known_since)
+}
+
+/// Both run since we knew both, so neither is what a server without its file left behind.
+priv fn Registry.are_both_running(r: Registry, id: str, other: str) -> bool {
+    match (r.known.get_view(id), r.known.get_view(other)) {
+        (.Some(a), .Some(b)) => {
+            let knew_both = std.num.max(a.known_since, b.known_since)
+            a.is_proven_since(knew_both) && b.is_proven_since(knew_both)
+        },
+        _ => false,
+    }
+}
+
+/// Which of `ids`, all at `url`, is shown in any case: ourselves, or the one that rose last. They
+/// are sorted, so the lower one wins when two rose at the same moment.
+priv fn Registry.winner(r: Registry, url: str, ids: Vec<str>) -> str {
+    if url == r.own_url { return r.own_id.clone() }
+    let best = ""
+    let best_risen = 0u64
+    for id in ids {
+        let .Some(known) = r.known.get_view(id) else { continue }
+        if best.is_empty() || known.risen > best_risen {
+            best = id.clone()
+            best_risen = known.risen
+        }
+    }
+    best
+}
+
+priv fn Registry.shown(r: Registry, known: Known, now: u64) -> KnownServer {
+    let content = known.entry.content.clone()
+    let is_self = known.entry.id == r.own_id
+    let age = if is_self { 0 } else { known.age(now) }
+    let status = status_at(age)
+    if status == .Dead {
+        if content.services is .Some(services) {
+            content.services = .Some([hereabouts.docker.Service { state: "unknown", ..one.clone() } for one in services])
+        }
+    }
+    let host = hereabouts.address.host(content.url)
+    KnownServer {
+        id: known.entry.id.clone(),
+        name: match content.name { .Some(name) if !name.trim().is_empty() => name.clone(), _ => host },
+        url: content.url.clone(),
+        is_self,
+        status,
+        last_seen_seconds: age / 1_000_000_000,
+        truncated: content.truncated,
+        services: content.services.clone(),
+    }
+}
+
+priv fn status_at(age: u64) -> Status {
+    if age >= DEAD_NS { .Dead } else if age >= STALE_NS { .Stale } else { .Available }
+}
+
+/// 0 when `now` is the older one: whoever read the clock first may get the lock last.
+priv fn since(then: u64, now: u64) -> u64 { if now > then { now - then } else { 0 } }
