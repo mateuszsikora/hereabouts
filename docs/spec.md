@@ -24,7 +24,7 @@ A chain a → b → c is enough: the servers tell each other about the rest. It 
 - Traefik and Caddy;
 - Bonjour;
 - links to things that are not containers;
-- icons, widgets and search;
+- custom icons and widgets;
 - managing containers;
 - 32-bit ARM, because Blood does not support it.
 
@@ -367,7 +367,7 @@ server-c  offline, last seen 2 h ago
 - The state is always written as text, never shown by colour alone.
 - Every address of a service is a link. The text is the address without the scheme, and the accessible name contains the name of the service. A pattern is shown as text, without a link.
 - There is no "remove" button. `forget` is for cleaning up (§8.8).
-- The page works without JavaScript, except for the refresh (§7.4).
+- The full directory and its links work without JavaScript. Refresh (§7.4) and interactive features of individual designs need JavaScript.
 - It is light or dark, following the system unless the visitor chose one (§7.8), and readable at 320 px width without scrolling sideways.
 - Every design (§7.8) follows these rules. The sketch above is about the content, not the look.
 
@@ -469,7 +469,7 @@ A visitor chooses a theme and a design in the settings, which are on the page in
 | Setting | Choices |
 |---|---|
 | Theme | `system`, which is the default, `light`, `dark` |
-| Design | `archipelago`, which is the default (§7.7) |
+| Design | `highlands`, which is the default (§7.9), `archipelago` (§7.7) |
 
 - The choice belongs to one browser and one dashboard. It is in the cookies `hereabouts-theme` and `hereabouts-design` for a year. The names say whose they are, because every program on the same host shares cookies, also on another port. Other visitors and other servers do not see it, and nothing is written to disk.
 - `GET /settings?theme=…&design=…` sets the cookies and answers `303` to `/`. What is missing stays as it was.
@@ -477,6 +477,15 @@ A visitor chooses a theme and a design in the settings, which are on the page in
 - An unknown word, in a cookie or in the address, counts as missing. The page never repeats it.
 - With JavaScript a choice holds at once: a theme without a reload, a design with one, and then the settings are still open. Without JavaScript there is a button "Save".
 - The page already comes in the chosen theme and design, so nothing flickers while it loads.
+
+### 7.9 Highlands
+
+Highlands shows services as cards or a list. A built-in icon chosen from the service name helps visitors scan the directory. Unrecognised names get a generic icon.
+
+- With JavaScript each server has a station in the landscape. Selecting a station filters the directory. Positions do not indicate physical locations or direct connections.
+- Search matches any part of a name or address and the beginning of a state, so `healthy` does not match the state `unhealthy`.
+- Needs attention shows stopped, unhealthy and unknown services. Both counts cover all servers matching the search. All services clears the station and attention filters and keeps the search.
+- A refresh keeps the search, layout and filters while the selected server remains in the directory.
 
 ## 8. Configuration and disk
 
