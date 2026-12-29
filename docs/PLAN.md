@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Scenarios with containers check the finished image as several servers (§5.4). Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -21,7 +21,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Exchange over HTTP, `debug` | #10 | exists |
 | When and where to send | #11 | exists |
 | Page of all servers, adding an address | #12 | exists |
-| Scenarios with containers | #13 | planned |
+| Scenarios with containers | #13 | exists |
 | README and quick start | #14 | planned |
 | Published images | #15 | planned |
 | Public repository | #16 | planned |
@@ -49,7 +49,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 
 ### 3.1 Files of the program
 
-The files of #3 to #12, #17 and #30 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #13, #17 and #30 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
@@ -58,6 +58,7 @@ The files of #3 to #12, #17 and #30 exist, the rest is planned. A directory is c
 | `main_tests.blood` | tests of the routes, without a socket, of following a Docker that the test plays, of real servers on ports of their own that exchange their lists, of the log, and of the subcommands that `main` has. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
 | `config.blood` | checks the environment variables that `main` read, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 |
+| `test_time.blood` | the faster clock and the wrong time of day that only the scenarios in `e2e/` use ([ADR 0016](ADR/0016-a-faster-clock-for-the-scenarios.md)) | #13 |
 | `unix.blood` | one HTTP request over a Unix socket, for `docker/client` and the subcommands in `control/`, whose tests cover it | #4, #8 |
 | `docker/` | `client` asks Docker, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
 | `docker/multiports` | turns the YAML or JSON of `VIRTUAL_HOST_MULTIPORTS` into hosts and paths, with Blood's `yaml`; it resolves aliases and `<<`, moves lines that only YAML 1.2 refuses, and limits size, depth and work | #17 |
@@ -71,7 +72,7 @@ The files of #3 to #12, #17 and #30 exist, the rest is planned. A directory is c
 | `exchange/wire`, `exchange/network`, `exchange/server`, `exchange/client` | `wire` reads and writes messages and chooses what fits into one; `network` is the value behind the lock: the registry, the turn of every receiver and the last outcome of every address; `server` is the endpoint; `client` sends to one address, merges the answer and names the outcome | #10 |
 | `exchange/schedule`, `exchange/targets`, `exchange/sender` | `schedule` says when to send, and `targets` makes one list of addresses per server; `sender` takes the events, wakes the task in `main` and sends one round. `sender_tests` also has a network of several servers in simulated time | #11 |
 | `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, and `state-test.sh`, which tests the file, the subcommands and one message in containers. The tests of the instruction check are in `scripts/tests/` | #6, #8 |
-| `e2e/` | scenarios with containers | #13 |
+| `e2e/` | scenarios with containers: `run.py` is the command, `scenarios.py` has one function per scenario, `network.py` makes the servers and watches their pages, `helper.py` runs in small containers next to them. Its `README.md` says how to run them and has the variables that only they use | #13 |
 | `demo/` | the demo ([ADR 0014](ADR/0014-the-demo-runs-our-own-code-in-the-browser.md)), which is in neither the program nor the image. `scenario` has the invented servers and what happens to them, `lan` plays their network with the functions of the program, and `main` is the module that answers one request; `lan_tests` covers the first two. `build.mjs` makes the site, `backend.mjs` runs the module in the browser and in Node, `loader.mjs` puts the dashboard into `dashboard.html`, and `index.html` has the bar around it; `site_tests.mjs` covers the built site, the module and the loader | #30 |
 
 ### 3.2 Files of the repository
@@ -93,6 +94,7 @@ This is the shape that worked in the trial of #1. The program has had it since #
 - Docker and the control socket are asked through a small HTTP client of our own (`unix.blood`), because `http.Client` cannot use a Unix socket. One reading of Docker takes 5 seconds at most, all its requests together, and one answer has 8 MiB at most. It runs next to the server, so a slow Docker does not delay the start, and a request for the page never waits for it.
 - One task follows the events and only says that something changed. A second one reads the list, after the stream is open, so that no change is lost between the two. Only when the stream cannot be opened does it try a reading without it, at the start and every 5 minutes (spec §2.7). It collects events for 200 ms before a reading. The stream has no limit on time; a Docker that is gone without closing it is noticed by the reading every 5 minutes. A failed reading opens the stream again too.
 - A third task looks twice a second whether a change has lasted long enough. The page and the exchange find both lists in `web.Own`: `lists.current` and `lists.settled`. The same task puts the settled list into our entry at once, and the first time not before Docker was asked for the name (`web.Own.name_pending`). It is the only one that publishes, so an older list cannot replace a newer one. `Network.publish` does nothing when the entry says the same already, and otherwise it is a reason to send.
+- In the scenarios our own code gets a faster clock, `test_time.Clock`, and `main` gives the client of `http` and the server on port 8080 the one of the machine. Otherwise both are the same.
 - The limits on size and time are the same for every request (spec §9.1), because the server has them in one place. The time runs from the connection or the last answer, so an idle connection ends after 5 seconds too.
 
 ### 4.2 Pure modules
@@ -128,11 +130,12 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | the same with `--target check` | no instruction that old processors lack (§5.3) | exists |
 | the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, answers, and stops with exit code 0 within 5 seconds | exists |
 | `image/state-test.sh <image>` | the ID and the addresses last, `forget` works after a restart and after a kill, a message is answered and `debug` shows what it brought, and the checks at start (spec §8.6), in real containers; it needs an image for the processor of this machine | exists |
+| `python3 e2e/run.py` | the finished image in networks of several servers (§5.4); one number after it runs one scenario | exists |
 | `docker/testdata/record.sh` | nothing by itself: it records the answers of the newest Docker for the tests, before every release | exists |
 
 ### 5.2 CI
 
-One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. `state-test.sh` runs only for amd64, because it needs an image for the processor of the machine. #13 adds the scenarios.
+One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. `state-test.sh` and the scenarios run only for amd64, because they need an image for the processor of the machine. The scenarios have 10 minutes, and three of them run at the same time. The logs of the containers of one that fails are kept with the run, and after 8 minutes the runner gives up by itself, so that there are logs then too.
 
 On `main` the same workflow then publishes the demo to GitHub Pages, in a job of its own that is the only one with the permissions for it. While the repository is private, that job is skipped, because Pages does not work there. After #16 the maintainer switches Pages on, with GitHub Actions as the source, and the next push to `main` publishes.
 
@@ -147,7 +150,21 @@ For arm64 the disassembler is told to know only ARMv8.0, and everything it canno
 
 ### 5.4 Scenarios with containers
 
-Planned in #13: finished images in real topologies, such as chains, one-way connections, failures and clones. What the scenarios do not cover will be listed here.
+`e2e/` starts the finished image as several servers on one Docker: chains, one-way connections, failures, clones, an nginx-proxy in front, a wrong clock. [Its README](../e2e/README.md) says how to run them. Every server sees only its own containers ([ADR 0015](ADR/0015-a-filtered-docker-socket-per-server.md)), and time passes faster ([ADR 0016](ADR/0016-a-faster-clock-for-the-scenarios.md)). One after the other they take 10 to 15 minutes.
+
+They do not cover:
+
+- **Real durations.** An hour takes a minute, so a mistake that needs real hours, such as a leak of memory, does not show. Nor do the exact limits: a scenario sees that a server is stale before it is dead, not that this is after 15 minutes. The unit tests have the limits.
+- **Both ways in which a server with a wrong clock learns its last time** (spec §3.4). The scenario does not force one of them. The program sends as soon as it starts, usually before it has published its first entry, and then only that way is used. The other one is left to the unit tests.
+- **A real network.** All servers share one machine and one clock. Packets are not lost or late, addresses do not move to another machine by DHCP, and names come from Docker, not from a router. A server that lost its power is a paused container, or one that was killed.
+- **IP addresses in `PEERS`**, and several addresses of one server beyond its own second name (spec §5.3).
+- **Different versions of hereabouts.** The other protocol is played by a small script, because there is only one version so far.
+- **Many servers or large lists.** Three dashboards at most, with a few services each. Messages that do not fit are left to the unit tests (spec §4.4).
+- **arm64 in CI.** The scenarios run there on amd64. On an arm64 machine they run by hand.
+- **Old versions of Docker and nginx-proxy**, and Podman. nginx-proxy has one fixed version, Docker is the one of the machine.
+- **Docker that stops or restarts** below a running dashboard, and a proxy in front of its socket that refuses something (spec §2.7).
+- **The page in a browser.** They read `GET /api/v1/servers` and send the form themselves, so scripts and design are left to the tests of `web/`.
+- **The disk.** `image/state-test.sh` has the broken, full and mounted file (spec §8.6).
 
 ## 6. Milestones
 

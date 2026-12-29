@@ -1501,3 +1501,34 @@ test "while the form waits for an address that never answers, the page is fast" 
         }?
     } }
 }
+
+test "in a faster time the heartbeats come sooner, and a request keeps its 5 seconds" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        // 5 minutes are a tenth of a second.
+        let time = test_time.TestTime { speedup: 3000 }
+        let began = std.sys.Clock.now()
+        let sender = exchange.Sender.new(began)
+        defer sender.release()
+        sender.time = time
+        provide { test_time.Clock(time, began) } {
+            for _ in 0..3 { assert sender.next_round()?.is_heartbeat }
+        }
+        // The first one is the start.
+        let two_heartbeats = std.sys.Clock.now() - began
+        assert two_heartbeats >= 200_000_000 && two_heartbeats < 5_000_000_000
+
+        // It takes the connection and never answers.
+        let listener = listen_locally()?
+        defer std.sys.Net.close(move listener) ?? ()
+        let port = std.sys.Net.local_port(listener)?
+        let network = Shared.new_mutex(exchange.Network.new("a".repeat(32), "http://dash.example.lan", began))
+        defer network.release_mutex()
+        let asked = std.sys.Clock.now()
+        provide { test_time.Clock(time, began) } {
+            let sent = exchange.send(network, "http://127.0.0.1:$port", .None)
+            assert sent.outcome == .Unreachable { reason: "no answer within 5 seconds" }
+        }
+        let waited = std.sys.Clock.now() - asked
+        assert waited >= 4_900_000_000 && waited < 10_000_000_000
+    }
+}

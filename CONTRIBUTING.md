@@ -132,9 +132,10 @@ Closes #4
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
 | the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |
 | `image/state-test.sh <image>` | after a change in `store/`, `control/` or the start of the program; it needs Docker and a new image |
+| `python3 e2e/run.py` | after a change in `exchange/`, `docker/`, `test_time.blood` or `e2e/`, or in when or where something is sent; it needs Docker and some minutes |
 | `scripts/check-private.sh` | before a commit |
 
-CI runs all of them except `check-private.sh`, on every pull request and on `main` (PLAN §5.2). `state-test.sh` runs there only for amd64.
+CI runs all of them except `check-private.sh`, on every pull request and on `main` (PLAN §5.2). `state-test.sh` and the scenarios run there only for amd64.
 
 `check-refs.py` also prints hints: a reference whose surroundings have nothing in common with the heading it points at. Look at them. They are not errors.
 
@@ -150,6 +151,20 @@ CI runs all of them except `check-private.sh`, on every pull request and on `mai
 For text that you send yourself, run it first: `scripts/check-private.sh --stdin <description.md`.
 
 A push to an address instead of a remote name (`git push <url>`) checks the whole history, because Git does not say what the target already has. Push by the name of the remote to avoid that.
+
+### Scenarios with containers
+
+`e2e/` starts several dashboards on one Docker and looks at what their pages show. This runs one scenario, here number 5, and prints every step:
+
+```sh
+python3 e2e/run.py 5
+```
+
+- `--list` prints all numbers, and without a number all scenarios run, one after the other.
+- Without `--image <image>` the image is built first. That is the heavy part, because it compiles the program inside Docker.
+- It removes only what it made itself, also after a failure.
+
+More is in [e2e/README.md](e2e/README.md).
 
 ## Pull requests
 

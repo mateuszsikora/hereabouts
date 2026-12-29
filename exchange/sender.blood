@@ -8,6 +8,8 @@ struct Sender {
     /// Wakes whoever sends. It has room for one, because what happened is in `schedule`: nothing gets
     /// lost when it is full.
     priv wake: Shared<std.sync.Channel<()>>,
+    /// How fast the clock is that `next_round` reads.
+    time: hereabouts.test_time.TestTime = hereabouts.test_time.TestTime {},
 }
 
 fn Sender.new(now: u64) -> Sender {
@@ -15,10 +17,10 @@ fn Sender.new(now: u64) -> Sender {
 }
 
 /// One more handle to the same sender, which has to be released too.
-fn Sender.share(s: Sender) -> Sender { Sender { schedule: s.schedule.share(), wake: s.wake.share() } }
+fn Sender.share(s: Sender) -> Sender { Sender { schedule: s.schedule.share(), wake: s.wake.share(), time: s.time } }
 
 fn Sender.release(move s: Sender) {
-    let Sender { schedule, wake } = move s
+    let Sender { schedule, wake, .. } = move s
     schedule.release_mutex()
     wake.release_with { move channel => std.sync.Channel.release(move channel) }
 }
@@ -53,7 +55,7 @@ fn Sender.next_round(s: Sender) -> Round needs { std.sys.Clock } fails { std.tas
         } }
         if round is .Some(one) { return one }
         // Nobody closes the channel, so this is how a cancel shows.
-        let is_over = s.wake.with { channel => channel.recv_timeout(wait_ns) is .Err(.Closed) }
+        let is_over = s.wake.with { channel => channel.recv_timeout(s.time.wait_ns(wait_ns)) is .Err(.Closed) }
         if is_over { break }
     }
     fail std.tasks.Cancelled {}

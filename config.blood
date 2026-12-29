@@ -11,6 +11,9 @@ struct Variables {
     server_name: str = "",
     default_scheme: str = "",
     peers: str = "",
+    /// The two for tests only, which are in `e2e/README.md`.
+    test_speedup: str = "",
+    test_clock_offset: str = "",
 }
 
 @derive(Eq, Show)
@@ -22,6 +25,8 @@ struct Config {
     default_scheme: hereabouts.docker.Scheme = .Http,
     /// Addresses of other dashboards, in canonical form.
     peers: Vec<str> = [],
+    /// Only tests have another one than the default.
+    time: hereabouts.test_time.TestTime = hereabouts.test_time.TestTime {},
 }
 
 /// Why the program cannot start (spec §8.2). The message says what to change.
@@ -41,6 +46,14 @@ fn check(variables: Variables) -> Config fails { Refused } {
         name: if name.is_empty() { .None } else { .Some(name) },
         default_scheme: scheme(variables.default_scheme.trim())?,
         peers: peers(variables.peers)?,
+        time: hereabouts.test_time.TestTime {
+            speedup: hereabouts.test_time.check_speedup(variables.test_speedup.trim()) catch {
+                e => fail Refused { message: "HEREABOUTS_TEST_SPEEDUP ${e.problem}" },
+            },
+            offset_s: hereabouts.test_time.check_offset(variables.test_clock_offset.trim()) catch {
+                e => fail Refused { message: "HEREABOUTS_TEST_CLOCK_OFFSET ${e.problem}" },
+            },
+        },
     }
 }
 
