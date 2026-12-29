@@ -100,6 +100,6 @@ jobs:
         if: ${{ !cancelled() && matrix.arch == 'amd64' }}
         run: image/smoke-test.sh hereabouts:amd64
 
-      - name: the file on disk and forget
+      - name: the file on disk, the subcommands and a message
         if: ${{ !cancelled() && matrix.arch == 'amd64' }}
         run: image/state-test.sh hereabouts:amd64

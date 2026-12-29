@@ -47,10 +47,15 @@ priv const MAX_ANSWER_BYTES: u64 = 64 * 1024
 fn ask_to_forget(socket: str, address: str, limit_ms: i64) -> u8
     needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks }
 {
+    ask_running(socket, .{ method: "POST", path: FORGET, body: address.clone() }, MAX_ANSWER_BYTES, limit_ms)
+}
+
+/// Asks the running program, prints what it says, and returns the exit code.
+priv fn ask_running(socket: str, request: hereabouts.unix.Request, max: u64, limit_ms: i64) -> u8
+    needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks }
+{
     let answer = try {
-        with_timeout(std.time.millis(limit_ms)) {
-            hereabouts.unix.ask(socket, .{ method: "POST", path: FORGET, body: address.clone() }, MAX_ANSWER_BYTES)?
-        }
+        with_timeout(std.time.millis(limit_ms)) { hereabouts.unix.ask(socket, request, max)? }
     } catch {
         _ => {
             std.sys.Stdio.eprintln("hereabouts is not running in this container")

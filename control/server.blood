@@ -7,16 +7,35 @@ const SOCKET: str = "/run/hereabouts.sock"
 
 const FORGET: str = "/forget"
 const FORGET_ROUTE: u32 = 0
+const DEBUG: str = "/debug"
+const DEBUG_ROUTE: u32 = 1
 
 /// The routes of the socket. It has a poll loop of its own, so a handler that waits for the disk
 /// delays only other subcommands.
-layer Routes.Control(store: view hereabouts.store.Store, peers: view Vec<str>): http.App needs { std.sys.Fs, std.sys.Stdio } {
+layer Routes.Control(
+    version: str,
+    store: view hereabouts.store.Store,
+    network: view Shared<Mutex<hereabouts.exchange.Network>>,
+    peers: view Vec<str>,
+): http.App needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Post, FORGET, FORGET_ROUTE)?
+        b.add(.Get, DEBUG, DEBUG_ROUTE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
+        if req.route_id() == DEBUG_ROUTE {
+            return http.Response.text(200, report(Situation {
+                version: version.clone(),
+                // A copy, so that the lock is free while the text is made (PLAN §4.3).
+                network: network.with_mutex { mut n => n.clone() },
+                state: store.state(),
+                peers: peers.to_owned(),
+                now: std.sys.Clock.now(),
+                wall: std.sys.Clock.wall(),
+            }))
+        }
         let typed = std.text.from_utf8_slice(req.body_bytes()) ?? ""
         let reply = forget(store, peers, typed)
         http.Response.text(reply.code, reply.text)
@@ -24,7 +43,13 @@ layer Routes.Control(store: view hereabouts.store.Store, peers: view Vec<str>): 
 }
 
 /// Answers subcommands until it is cancelled.
-fn serve(socket: str, store: view hereabouts.store.Store, peers: view Vec<str>)
+fn serve(
+    socket: str,
+    version: str,
+    store: view hereabouts.store.Store,
+    network: view Shared<Mutex<hereabouts.exchange.Network>>,
+    peers: view Vec<str>,
+)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { std.sys.IoError, http.RouteConflict }
 {
@@ -33,7 +58,7 @@ fn serve(socket: str, store: view hereabouts.store.Store, peers: view Vec<str>)
     let (server, handle) = http.BoundServer.bind_unix(socket, http.ServerConfig {})?
     defer handle.release()
     provide {
-        Routes.Control(store, peers), http.Exchange.FromApp,
+        Routes.Control(version, store, network, peers), http.Exchange.FromApp,
         http.WorkerLane.None, http.SseHub.None, http.Ticker.None, http.PipeLane.None,
     } {
         server.run_unix()?

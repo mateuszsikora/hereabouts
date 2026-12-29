@@ -1,0 +1,138 @@
+/// The subcommand `debug` (spec §8.8): what the running program knows, as text for people.
+namespace hereabouts.control
+
+/// What the report is made of. `now` is the monotonic clock and `wall` the time of day.
+struct Situation {
+    version: str,
+    network: hereabouts.exchange.Network,
+    state: hereabouts.store.State,
+    peers: Vec<str>,
+    now: u64,
+    wall: std.time.Timestamp,
+}
+
+fn report(s: Situation) -> str {
+    let registry = s.network.registry
+    let running = s.now.saturating_sub(registry.started)
+    let started = std.time.Timestamp { ns: s.wall.ns.saturating_sub(running.to_i64()) }
+    let lines: Vec<str> = [
+        "hereabouts ${s.version}",
+        "ID       ${registry.own_id}",
+        "address  ${registry.own_url}",
+        "started  ${std.time.format_civil(std.time.utc(started), "%Y-%m-%d %H:%M:%S")} UTC, ${ago(running / SECOND_NS)}",
+        "",
+    ]
+    let dropped = s.network.dropped()
+    let entries = registry.list(s.now)
+    if !registry.knows(registry.own_id) {
+        lines.push("Docker has not answered yet, so other servers get no entry of this one.")
+    }
+    lines.push("known entries: ${entries.len()}")
+    for one in entries {
+        lines.push("")
+        lines.append_move(entry_lines(one))
+        if dropped.get_view(one.server.id) is .Some(seen) { lines.push("    ${dropped_text(seen, s.now)}") }
+    }
+    let unknown = [id.clone() for id in dropped.keys() if !registry.knows(id)]
+    if !unknown.is_empty() {
+        lines.push("")
+        lines.push("servers with only dropped entries")
+        for id in unknown {
+            if dropped.get_view(id) is .Some(seen) { lines.push("  $id: ${dropped_text(seen, s.now)}") }
+        }
+    }
+    lines.push("")
+    lines.append_move(address_lines(s))
+    std.text.join(lines, "\n")
+}
+
+priv const SECOND_NS: u64 = 1_000_000_000
+
+priv fn entry_lines(one: hereabouts.exchange.Listed) -> Vec<str> {
+    let server = one.server
+    let status = match server.status { .Available => "available", .Stale => "stale", .Dead => "dead" }
+    let rise = if server.is_self { "this server" } else { "last rise ${ago(server.last_seen_seconds)}" }
+    let hidden = if one.hidden { ", hidden: another ID has the same address" } else { "" }
+    let cut = if server.truncated { ", truncated" } else { "" }
+    [
+        "  ${plain(server.name)}",
+        "    ID ${server.id}",
+        "    ${server.url}",
+        "    $status, $rise, ${one.bytes} bytes$cut$hidden",
+    ]
+}
+
+priv fn dropped_text(seen: hereabouts.exchange.TooLarge, now: u64) -> str {
+    let when = ago(now.saturating_sub(seen.last_at) / SECOND_NS)
+    "dropped because of their size: ${seen.count}, the last one $when with ${seen.last_bytes} bytes"
+}
+
+/// The addresses of spec §5.2, each one with its sources.
+priv fn address_lines(s: Situation) -> Vec<str> {
+    let registry = s.network.registry
+    let sources: Map<str, Vec<str>> = Map.new()
+    for url in s.peers { add_source(mut sources, url, "PEERS") }
+    for url in s.state.manual { add_source(mut sources, url, "manual") }
+    for one in s.state.learned { add_source(mut sources, one.url, "learned") }
+    for one in registry.list(s.now) { add_source(mut sources, one.server.url, "learned") }
+    let _ = sources.shift_remove(registry.own_url)
+    let lines: Vec<str> = ["addresses to send to: ${sources.len()}"]
+    for url in sources.keys() {
+        lines.push("")
+        lines.push("  $url")
+        lines.push("    from ${std.text.join(sources.get_cloned(url) ?? [], ", ")}")
+        let .Some(tried) = s.network.last_try(url) else {
+            lines.push("    not tried yet")
+            continue
+        }
+        let when = ago(s.now.saturating_sub(tried.at) / SECOND_NS)
+        lines.push("    ${outcome_text(tried.outcome)}, $when")
+        if tried.answered is .Some(id) { lines.push("    last answer from $id") }
+    }
+    lines
+}
+
+priv fn add_source(mut sources: Map<str, Vec<str>>, url: str, source: str) {
+    if (sources.get_cloned(url) ?? []).contains(source) { return }
+    sources.push_entry(url.clone(), source.clone())
+}
+
+priv fn outcome_text(outcome: hereabouts.exchange.Outcome) -> str {
+    match outcome {
+        .Ok { .. } => "ok",
+        .RedirectsToHttps => "redirects to https: set HTTPS_METHOD=noredirect on that dashboard",
+        .IncompatibleVersion => "a dashboard with an incompatible version",
+        .NotADashboard => "something answers, but it is not a dashboard",
+        .Unreachable { reason } => "unreachable: $reason",
+    }
+}
+
+priv fn ago(seconds: u64) -> str {
+    if seconds < 60 { "$seconds s ago" } else { "${hereabouts.web.age(seconds)} ago" }
+}
+
+/// A name from another server could move the cursor of the terminal, or fill it.
+priv fn plain(name: str) -> str {
+    let text = ""
+    let count = 0u64
+    for c in name.chars() {
+        if count == LONGEST_NAME { text.push("…"); break }
+        count += 1
+        if c < 32 || (c >= 127 && c < 160) { text.push("?") } else { std.text.push_scalar(mut text, c) }
+    }
+    text
+}
+
+priv const LONGEST_NAME: u64 = 100
+
+/// How long the running program may take. It answers from memory.
+const DEBUG_MS: i64 = 5_000
+
+priv const MAX_REPORT_BYTES: u64 = 8 * 1024 * 1024
+
+/// Prints what the running program knows, and returns the exit code.
+fn ask_for_debug(socket: str, limit_ms: i64) -> u8
+    needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks }
+{
+    ask_running(socket, .{ path: DEBUG }, MAX_REPORT_BYTES, limit_ms)
+}

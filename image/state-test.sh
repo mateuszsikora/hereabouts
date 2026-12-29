@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests in real containers what the program keeps on disk, and the subcommand `forget` (spec §8.4 to §8.8).
+# Tests in real containers what the program keeps on disk, the subcommands `forget` and `debug`, and one
+# message from another server (spec §4, §8.4 to §8.8).
 #
 # usage: image/state-test.sh IMAGE
 set -euo pipefail
@@ -123,10 +124,23 @@ forget "$url-p.example.lan" 1 "change PEERS"
 forget "$url-l.example.lan" 1 "disappears by itself"
 docker exec "$name" /hereabouts forget >/dev/null 2>&1 && failed "forget without an address does not fail"
 
-echo "forget without a running program"
-code=0
-said="$(docker run --rm "$image" forget dash.example.lan 2>&1)" || code=$?
-[[ $code == 1 && $said == *"hereabouts is not running in this container" ]] || failed "ended with $code and said: $said"
+echo "a message from another server, and debug"
+other=0123456789abcdef0123456789abcdef
+answer="$(curl -fsS --max-time 5 -H 'Content-Type: application/json' \
+  -d "{\"protocol\":1,\"from\":\"$other\",\"servers\":[{\"id\":\"$other\",\"time\":1,\"url\":\"$url-o.example.lan\",\"future\":1}]}" \
+  "http://$(docker port "$name" 8080/tcp | head -n 1)/api/v1/exchange")"
+[[ $answer == "{\"protocol\":1,\"from\":\"$id\",\"servers\":["*"\"future\":1}]}" ]] || failed "answered $answer"
+said="$(docker exec "$name" /hereabouts debug)" || failed "debug does not work"
+[[ $said == *"$id"* && $said == *"$other"* && $said == *"$url-p.example.lan"*"from PEERS"*"not tried yet"* ]] ||
+  failed "debug said: $said"
+
+echo "forget and debug without a running program"
+for command in "forget dash.example.lan" debug; do
+  code=0
+  # shellcheck disable=SC2086 # The address is a word of its own.
+  said="$(docker run --rm "$image" $command 2>&1)" || code=$?
+  [[ $code == 1 && $said == *"hereabouts is not running in this container" ]] || failed "ended with $code and said: $said"
+done
 
 echo "a single file that is mounted, an empty one, and one that Docker made a directory of"
 printf '%s\n' "$state" >"$files/state.json"
@@ -172,4 +186,4 @@ docker start "$name" >/dev/null
 ready
 forget "$url-b.example.lan" 0 "forgot $url-b.example.lan"
 
-echo "$image: keeps its file, and forget works"
+echo "$image: keeps its file, and forget and debug work"

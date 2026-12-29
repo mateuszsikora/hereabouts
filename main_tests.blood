@@ -11,119 +11,145 @@ fn own_without_list() -> web.Own {
     web.Own { name: "dash.example.lan", lists: docker.Lists {}, ..new_own() }
 }
 
-fn send(own: web.Own, request: http.ClientRequest) -> http.ClientResponse fails { http.ClientError } {
+fn send(own: web.Own, request: http.ClientRequest) -> http.ClientResponse
+    needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.ClientError }
+{
     let kept = store.in_memory(false)
     defer kept.release()
     send_with(kept, own, request)?
 }
 
 fn send_with(kept: store.Store, own: web.Own, request: http.ClientRequest) -> http.ClientResponse
-    fails { http.ClientError }
+    needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.ClientError }
 {
     let shared = Shared.new_mutex(own.clone())
     defer shared.release_mutex()
-    provide { Routes.Memory(shared, kept), http.Call.Loopback } { http.Call.execute(request)? }
+    let network = Shared.new_mutex(exchange.Network.new(kept.state().id, own.url, 0))
+    defer network.release_mutex()
+    provide { Routes.Memory(shared, kept, network), http.Call.Loopback } { http.Call.execute(request)? }
 }
 
-fn get(path: str) -> http.ClientResponse fails { http.ClientError } {
+fn get(path: str) -> http.ClientResponse
+    needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.ClientError }
+{
     send(new_own(), http.ClientRequest.get("http://local$path"))?
 }
 
 test "healthz answers ok, also without Docker" {
-    for docker_away in [false, true] {
-        let answer = send(web.Own { docker_away, ..new_own() }, http.ClientRequest.get("http://local/healthz"))?
-        assert answer.status == 200
-        assert answer.text()? == "ok"
+    provide { std.sys.Host } {
+        for docker_away in [false, true] {
+            let answer = send(web.Own { docker_away, ..new_own() }, http.ClientRequest.get("http://local/healthz"))?
+            assert answer.status == 200
+            assert answer.text()? == "ok"
+        }
     }
 }
 
 test "an unknown path is not found" {
-    assert get("/page")?.status == 404
-    assert get("/healthz/more")?.status == 404
-    assert get("/api/v1/server")?.status == 404
-    assert get("/designs/archipelago/map")?.status == 404
-    assert get("/designs/other/style.css")?.status == 404
+    provide { std.sys.Host } {
+        assert get("/page")?.status == 404
+        assert get("/healthz/more")?.status == 404
+        assert get("/api/v1/server")?.status == 404
+        assert get("/designs/archipelago/map")?.status == 404
+        assert get("/designs/other/style.css")?.status == 404
+    }
 }
 
 test "a known path with the wrong method names the right one" {
-    for path in ["/healthz", "/", "/api/v1/servers", "/settings", "/settings.js", "/designs/archipelago/style.css"] {
-        let answer = send(new_own(), http.ClientRequest.post("http://local$path"))?
-        assert answer.status == 405
-        assert answer.header("Allow") == .Some("GET, HEAD")
+    provide { std.sys.Host } {
+        for path in ["/healthz", "/", "/api/v1/servers", "/settings", "/settings.js", "/designs/archipelago/style.css"] {
+            let answer = send(new_own(), http.ClientRequest.post("http://local$path"))?
+            assert answer.status == 405
+            assert answer.header("Allow") == .Some("GET, HEAD")
+        }
     }
 }
 
 test "every route has its type and its content" {
-    let cases = [
-        ("/", "text/html; charset=utf-8", "<title>hereabouts</title>"),
-        ("/api/v1/servers", "application/json", "\"name\":\"server-a\""),
-        ("/designs/archipelago/style.css", "text/css; charset=utf-8", "prefers-color-scheme: dark"),
-        ("/designs/archipelago/script.js", "text/javascript; charset=utf-8", "/api/v1/servers"),
-        ("/designs/archipelago/map.js", "text/javascript; charset=utf-8", "webgl2"),
-        ("/settings.js", "text/javascript; charset=utf-8", "/settings?"),
-    ]
-    for (path, content_type, content) in cases {
-        let answer = get(path)?
-        assert answer.status == 200
-        assert answer.header("Content-Type") == .Some(content_type.clone())
-        assert answer.text()?.contains(content)
+    provide { std.sys.Host } {
+        let cases = [
+            ("/", "text/html; charset=utf-8", "<title>hereabouts</title>"),
+            ("/api/v1/servers", "application/json", "\"name\":\"server-a\""),
+            ("/designs/archipelago/style.css", "text/css; charset=utf-8", "prefers-color-scheme: dark"),
+            ("/designs/archipelago/script.js", "text/javascript; charset=utf-8", "/api/v1/servers"),
+            ("/designs/archipelago/map.js", "text/javascript; charset=utf-8", "webgl2"),
+            ("/settings.js", "text/javascript; charset=utf-8", "/settings?"),
+        ]
+        for (path, content_type, content) in cases {
+            let answer = get(path)?
+            assert answer.status == 200
+            assert answer.header("Content-Type") == .Some(content_type.clone())
+            assert answer.text()?.contains(content)
+        }
     }
 }
 
-fn get_with(path: str, cookies: str) -> http.ClientResponse fails { http.ClientError, http.InvalidHeader } {
+fn get_with(path: str, cookies: str) -> http.ClientResponse
+    needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader }
+{
     send(new_own(), http.ClientRequest.get("http://local$path").with_header("Cookie", cookies)?)?
 }
 
 test "the page follows the cookies, and strange ones do no harm" {
-    for (cookies, theme) in [("hereabouts-theme=dark", "dark"), ("theme=dark; design=x", "system"), ("theme=dark; hereabouts-theme=light; hereabouts-design=archipelago", "light"), ("hereabouts-theme=\"><i>; hereabouts-design=x", "system"), ("", "system")] {
-        assert get_with("/", cookies)?.text()?.contains("<html lang=\"en\" data-theme=\"$theme\">")
+    provide { std.sys.Host } {
+        for (cookies, theme) in [("hereabouts-theme=dark", "dark"), ("theme=dark; design=x", "system"), ("theme=dark; hereabouts-theme=light; hereabouts-design=archipelago", "light"), ("hereabouts-theme=\"><i>; hereabouts-design=x", "system"), ("", "system")] {
+            assert get_with("/", cookies)?.text()?.contains("<html lang=\"en\" data-theme=\"$theme\">")
+        }
     }
 }
 
 test "Highlands is the default and a saved design takes precedence" {
-    assert get("/")?.text()?.contains("/designs/highlands/style.css")
-    assert get_with("/", "hereabouts-design=other")?.text()?.contains("/designs/highlands/style.css")
-    assert get_with("/", "hereabouts-design=archipelago")?.text()?.contains("/designs/archipelago/style.css")
+    provide { std.sys.Host } {
+        assert get("/")?.text()?.contains("/designs/highlands/style.css")
+        assert get_with("/", "hereabouts-design=other")?.text()?.contains("/designs/highlands/style.css")
+        assert get_with("/", "hereabouts-design=archipelago")?.text()?.contains("/designs/archipelago/style.css")
+    }
 }
 
 test "the settings are saved in cookies, and what is missing or unknown stays" {
-    let cases = [
-        ("/settings?design=archipelago&theme=light", "hereabouts-theme=dark", "light", "archipelago"),
-        ("/settings", "hereabouts-theme=dark; hereabouts-design=archipelago", "dark", "archipelago"),
-        ("/settings?theme=%22%0d%0aX:%20y", "hereabouts-theme=dark", "dark", "highlands"),
-        ("/settings?theme=&design=other", "", "system", "highlands"),
-    ]
-    for (path, cookies, theme, design) in cases {
-        let answer = get_with(path, cookies)?
-        assert answer.status == 303
-        assert answer.header("Location") == .Some("/")
-        assert answer.header("X") == .None
-        let rest = "; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly"
-        assert answer.headers.get_all("Set-Cookie") == ["hereabouts-design=$design$rest", "hereabouts-theme=$theme$rest"]
+    provide { std.sys.Host } {
+        let cases = [
+            ("/settings?design=archipelago&theme=light", "hereabouts-theme=dark", "light", "archipelago"),
+            ("/settings", "hereabouts-theme=dark; hereabouts-design=archipelago", "dark", "archipelago"),
+            ("/settings?theme=%22%0d%0aX:%20y", "hereabouts-theme=dark", "dark", "highlands"),
+            ("/settings?theme=&design=other", "", "system", "highlands"),
+        ]
+        for (path, cookies, theme, design) in cases {
+            let answer = get_with(path, cookies)?
+            assert answer.status == 303
+            assert answer.header("Location") == .Some("/")
+            assert answer.header("X") == .None
+            let rest = "; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly"
+            assert answer.headers.get_all("Set-Cookie") == ["hereabouts-design=$design$rest", "hereabouts-theme=$theme$rest"]
+        }
     }
 }
 
 test "the headers of the page and the API" {
-    for path in ["/", "/api/v1/servers", "/settings", "/settings.js", "/designs/archipelago/style.css", "/designs/archipelago/script.js", "/designs/archipelago/map.js"] {
-        let answer = get(path)?
-        assert answer.header("X-Content-Type-Options") == .Some("nosniff")
-        assert answer.header("Cache-Control") == .Some("no-store")
-        // With `no-referrer` browsers send `Origin: null`, and the form of #12 would not work.
-        assert answer.header("Referrer-Policy") == .None
-        assert !std.text.ascii_lower_str(answer.text()?).contains("referrer")
-        // All of it: without one of the `'self'` the browser blocks the style, the script or its requests.
-        assert answer.header("Content-Security-Policy")
-            == .Some("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    provide { std.sys.Host } {
+        for path in ["/", "/api/v1/servers", "/settings", "/settings.js", "/designs/archipelago/style.css", "/designs/archipelago/script.js", "/designs/archipelago/map.js"] {
+            let answer = get(path)?
+            assert answer.header("X-Content-Type-Options") == .Some("nosniff")
+            assert answer.header("Cache-Control") == .Some("no-store")
+            // With `no-referrer` browsers send `Origin: null`, and the form of #12 would not work.
+            assert answer.header("Referrer-Policy") == .None
+            assert !std.text.ascii_lower_str(answer.text()?).contains("referrer")
+            // All of it: without one of the `'self'` the browser blocks the style, the script or its requests.
+            assert answer.header("Content-Security-Policy")
+                == .Some("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        }
     }
 }
 
 test "the page and the API warn when the file cannot be written" {
-    for unsaved in [false, true] {
-        let kept = store.in_memory(unsaved)
-        defer kept.release()
-        for path in ["/", "/api/v1/servers"] {
-            let answer = send_with(kept, new_own(), http.ClientRequest.get("http://local$path"))?
-            assert answer.text()?.contains(web.UNSAVED) == unsaved
+    provide { std.sys.Host } {
+        for unsaved in [false, true] {
+            let kept = store.in_memory(unsaved)
+            defer kept.release()
+            for path in ["/", "/api/v1/servers"] {
+                let answer = send_with(kept, new_own(), http.ClientRequest.get("http://local$path"))?
+                assert answer.text()?.contains(web.UNSAVED) == unsaved
+            }
         }
     }
 }
@@ -175,9 +201,11 @@ test "without a socket for the subcommands the program goes on" {
         let kept = store.in_memory(false)
         defer kept.release()
         provide { std.sys.Stdio.Capture } {
-            answer_subcommands("/nowhere/hereabouts.sock", kept, [])
+            let network = Shared.new_mutex(exchange.Network.new(kept.state().id, SETTINGS.url, 0))
+            defer network.release_mutex()
+            answer_subcommands("/nowhere/hereabouts.sock", kept, network, [])
             assert std.sys.Stdio.Capture.stderr_text()?
-                == "cannot use /nowhere/hereabouts.sock: No such file or directory. The subcommand forget does not work. A read-only container needs tmpfs: /run\n"
+                == "cannot use /nowhere/hereabouts.sock: No such file or directory. The subcommands forget and debug do not work. A read-only container needs tmpfs: /run\n"
         }
     }
 }
@@ -301,6 +329,8 @@ fn while_following(
 {
     let own = Shared.new_mutex(own_without_list())
     defer own.release_mutex()
+    let network = Shared.new_mutex(exchange.Network.new("a".repeat(32), settings.url, 0))
+    defer network.release_mutex()
     let stage = Shared.new_mutex(docker.Stage { replies: replies.clone() })
     defer stage.release_mutex()
     let dir = docker.socket_dir()?
@@ -315,7 +345,7 @@ fn while_following(
             defer playing.cancel()
             let following = fork { follow_docker(socket, limits, pace, settings, own)? }
             defer following.cancel()
-            let settling = fork { settle_lists(own, 5)? }
+            let settling = fork { settle_lists(own, network, 5)? }
             defer settling.cancel()
             body(own, stage)?
         }
@@ -618,7 +648,9 @@ test "until Docker answers, the name is SERVER_NAME or the host of our address" 
     assert own.url == "http://dash.example.lan:8080"
     // Nobody knows the services yet, which is not the same as none (spec §7.4).
     assert own.lists.current.is_none()
-    assert own_at_start(config.Config { name: .Some("server-a"), ..settings }).name == "server-a"
+    assert own.name_pending
+    let named = own_at_start(config.Config { name: .Some("server-a"), ..settings })
+    assert named.name == "server-a" && !named.name_pending
 }
 
 /// The configuration from these variables, and the log.
@@ -739,10 +771,277 @@ test "healthcheck without a server" {
 
 test "subcommands" {
     let cases: Vec<(Vec<str>, Command)> = [
-        ([], .Serve), (["healthcheck"], .Healthcheck), ([""], .Unknown), (["healthcheck", "more"], .Unknown),
+        ([], .Serve), (["healthcheck"], .Healthcheck), (["debug"], .Debug), (["debug", "x"], .Unknown), ([""], .Unknown), (["healthcheck", "more"], .Unknown),
         (["forget", "dash.example.lan"], .Forget { address: "dash.example.lan" }),
         (["forget"], .Unknown), (["forget", "a.example.lan", "b.example.lan"], .Unknown),
     ]
     for (args, expected) in cases { assert command(args) == expected }
     assert USAGE.contains("\n  healthcheck ") && USAGE.contains("\n  forget <address> ")
+}
+
+fn numbered(count: u64) -> Vec<docker.Service> {
+    [docker.Service { name: "service-${1000 + i}", urls: ["http://service-${1000 + i}.example.lan"], state: "running" } for i in 0..count]
+}
+
+/// Runs `body` next to a dashboard with these services, which listens on a port of its own with the
+/// routes, the limits and the publishing of the program.
+@inline
+fn while_serving(
+    digit: str,
+    services: Vec<docker.Service>,
+    body: |view Shared<Mutex<exchange.Network>>, view Shared<Mutex<web.Own>>, str| -> () fails E,
+)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, std.tasks.Cancelled, E }
+{
+    let port = unused_port()?
+    let url = "http://127.0.0.1:$port"
+    let kept = store.in_memory(false)
+    defer kept.release()
+    let own = Shared.new_mutex(web.Own { name: "server-$digit", url: url.clone(), lists: docker.Lists { current: .Some(services.clone()), settled: .Some(services.clone()) } })
+    defer own.release_mutex()
+    let network = Shared.new_mutex(exchange.Network.new(digit.repeat(32), url, std.sys.Clock.now()))
+    defer network.release_mutex()
+    publish(own.with_mutex { mut own => own.clone() }, own, network)
+    scope {
+        let serving = fork { serve_on(port, own, kept, network) ?? () }
+        defer serving.cancel()
+        assert answers(port)?
+        body(network, own, url)?
+    }
+}
+
+fn serve_on(port: u16, own: view Shared<Mutex<web.Own>>, kept: view store.Store, network: view Shared<Mutex<exchange.Network>>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict }
+{
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { port, config: LIMITS })?
+    defer handle.release()
+    provide {
+        Routes.Memory(own, kept, network), http.Exchange.FromApp,
+        http.WorkerHandler.None, http.WorkerLane.None, http.SseHub.None, http.Ticker.None, http.PipeLane.None,
+    } { server.run()? }
+}
+
+/// Whether somebody takes connections on this port within 5 seconds.
+fn answers(port: u16) -> bool needs { std.sys.Net, std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    for _ in 0..500 {
+        if (try connect(port)) is .Ok(fd) { std.sys.Net.close(move fd) ?? (); return true }
+        std.tasks.sleep(std.time.millis(10))?
+    }
+    false
+}
+
+fn connect(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: http.LOOPBACK }, port }, .None)?
+}
+
+/// The servers that this one knows, by name, with their number of services.
+fn known_to(network: view Shared<Mutex<exchange.Network>>) -> Vec<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let servers = network.with_mutex { mut n => n.registry.view(now) }.servers
+    [
+        "${server.name} ${(server.services ?? []).len()}${if server.truncated { " truncated" } else { "" }}" for server in servers
+    ]
+}
+
+test "two servers know each other after one request, whichever sends it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        for first_sends in [true, false] {
+            while_serving("a", numbered(1)) { a, _, url_a =>
+                while_serving("b", numbered(2)) { b, _, url_b =>
+                    let sent = if first_sends { exchange.send(a, url_b, .None) } else { exchange.send(b, url_a, .None) }
+                    assert sent.outcome == .Ok { from: (if first_sends { "b" } else { "a" }).repeat(32) }
+                    assert known_to(a) == ["server-a 1", "server-b 2"]
+                    assert known_to(b) == ["server-a 1", "server-b 2"]
+                }?
+            }?
+        }
+    }
+}
+
+test "in a chain of three, the ends know each other after two rounds" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        while_serving("a", numbered(1)) { a, _, _ =>
+            while_serving("b", numbered(2)) { b, _, url_b =>
+                while_serving("c", numbered(3)) { c, _, url_c =>
+                    for _ in 0..2 {
+                        let _ = exchange.send(a, url_b, .None)
+                        let _ = exchange.send(b, url_c, .None)
+                    }
+                    for one in [known_to(a), known_to(b), known_to(c)] {
+                        assert one == ["server-a 1", "server-b 2", "server-c 3"]
+                    }
+                }?
+            }?
+        }?
+    }
+}
+
+test "1000 services on one server: it stays available, and both pages say so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        while_serving("a", numbered(1000)) { a, own_a, _ =>
+            while_serving("b", numbered(1)) { b, _, url_b =>
+                assert exchange.send(a, url_b, .None).outcome == .Ok { from: "b".repeat(32) }
+                let now = std.sys.Clock.now()
+                let seen = b.with_mutex { mut n => n.registry.view(now) }.servers[0]
+                assert seen.name == "server-a" && seen.truncated && seen.status == .Available
+                let count = (seen.services ?? []).len()
+                assert count > 500 && count < 1000
+
+                // The own page has the whole list and the error.
+                let shown = web.servers(own_a.with_mutex { mut own => own.clone() })
+                assert (shown.servers[0].services ?? []).len() == 1000 && !shown.servers[0].truncated
+                assert shown.warnings == [web.too_many(1000 - count)]
+                assert shown.warnings[0].contains("too many services")
+
+                // The page of the other one shows it like this from #12 on.
+                let other = web.Servers { warnings: [], servers: [web.Server {
+                    name: seen.name.clone(), url: seen.url.clone(), is_self: false, truncated: seen.truncated, services: seen.services.clone(),
+                }] }
+                for design in web.designs() {
+                    let choice = web.Choice { design }
+                    assert design.page(shown, choice).into_str().contains("<p>${shown.warnings[0]}</p>")
+                    assert design.page(other, choice).into_str().contains("<p>${web.TRUNCATED}</p>")
+                }
+            }?
+        }?
+    }
+}
+
+/// A message of exactly this many bytes, with an entry that is too large in it.
+fn message_of(bytes: u64) -> str {
+    let frame = exchange.write_message(exchange.Message { from: "c".repeat(32), servers: ["\"\""] })
+    frame.replace("\"\"", "\"${"x".repeat(bytes - frame.len())}\"")
+}
+
+test "a body above 512 KiB is refused, also when its length is not announced" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        while_serving("a", []) { _, _, url =>
+            for (bytes, status) in [(512 * 1024u64, 200u16), (512 * 1024 + 1, 413)] {
+                let text = message_of(bytes)
+                assert text.len() == bytes
+                let answer = http.Client.execute(http.ClientRequest.post("$url${exchange.PATH}").with_json_body(text))?
+                assert answer.status == status
+            }
+            let fd = connect(std.num.parse_u64(url.split(":").get(2)?)?.to_u16())?
+            defer std.sys.Net.close(move fd) ?? ()
+            let chunk = "x".repeat(65536)
+            std.sys.Net.send(fd, "POST ${exchange.PATH} HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n")?
+            for _ in 0..9 { if (try std.sys.Net.send(fd, "10000\r\n$chunk\r\n")) is .Err(_) { break } }
+            let reply = std.bytes.Bytes.new()
+            let _ = std.sys.Net.recv_upto(fd, mut reply, 4096)?
+            assert (reply.to_str() ?? "").starts_with("HTTP/1.1 413 ")
+        }?
+    }
+}
+
+/// Sends one byte per second until the other side is gone, for 12 seconds at most.
+fn trickle(fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled } {
+    for _ in 0..12 {
+        std.sys.Net.send(fd, "x")?
+        std.tasks.sleep(std.time.millis(1000))?
+    }
+}
+
+@timeout(ms: 20000)
+test "a sender of one byte per second is cut off after 5 seconds" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        while_serving("a", []) { _, _, url =>
+            let fd = connect(std.num.parse_u64(url.split(":").get(2)?)?.to_u16())?
+            defer std.sys.Net.close(move fd) ?? ()
+            let timer = std.time.Timer.start()
+            std.sys.Net.send(fd, "POST ${exchange.PATH} HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n")?
+            // The program closes its side, whatever it says before that.
+            let got = std.bytes.Bytes.new()
+            scope {
+                let sending = fork { trickle(fd) ?? () }
+                defer sending.cancel()
+                while (std.sys.Net.recv_upto(fd, mut got, 4096) ?? 0) > 0 {}
+            }
+            assert timer.elapsed_ms() >= 4900 && timer.elapsed_ms() < 8000
+            assert (got.to_str() ?? "").starts_with("HTTP/1.1 408 ")
+        }?
+    }
+}
+
+test "our own entry follows the settled list, and is not there while nobody knows it" {
+    provide { std.sys.Host } {
+        let own = Shared.new_mutex(own_without_list())
+        defer own.release_mutex()
+        let network = Shared.new_mutex(exchange.Network.new("a".repeat(32), new_own().url, std.sys.Clock.now()))
+        defer network.release_mutex()
+        let states: Vec<(docker.Lists, Vec<str>)> = [
+            (docker.Lists {}, []),
+            // The current list alone is not for others.
+            (docker.Lists { current: .Some(numbered(2)) }, []),
+            (docker.Lists { current: .Some(numbered(2)), settled: .Some([]) }, ["dash.example.lan 0"]),
+            (docker.Lists { current: .Some(numbered(2)), settled: .Some(numbered(1)) }, ["dash.example.lan 1"]),
+        ]
+        for (lists, expected) in states {
+            publish(web.Own { lists: lists.clone(), ..own_without_list() }, own, network)
+            assert known_to(network) == expected
+        }
+    }
+}
+
+test "our own entry waits for the first answer about the name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cases = [("HTTP/1.0 403 Forbidden\r\n\r\n", "dash.example.lan 1"), ("", "server-a 1")]
+        for (refusal, expected) in cases {
+            let info = if refusal.is_empty() { docker.ok("/info", r#"{"Name":"server-a"}"#) } else { docker.raw("/info", refusal) }
+            let start = own_at_start(config.Config { url: "http://dash.example.lan" })
+            let own = Shared.new_mutex(web.Own { lists: docker.Lists { current: .Some(numbered(1)), settled: .Some(numbered(1)) }, ..start })
+            defer own.release_mutex()
+            let network = Shared.new_mutex(exchange.Network.new("a".repeat(32), "http://dash.example.lan", std.sys.Clock.now()))
+            defer network.release_mutex()
+            publish(own.with_mutex { mut own => own.clone() }, own, network)
+            assert known_to(network).is_empty()
+            provide { std.sys.Stdio.Capture } {
+                let logged = Logged {}
+                docker.with_docker([info]) { socket => { let _ = read_name(socket, docker.Limits {}, own, mut logged)? } }?
+            }
+            publish(own.with_mutex { mut own => own.clone() }, own, network)
+            assert known_to(network) == [expected.clone()]
+        }
+    }
+}
+
+/// Whether the file has this text within 5 seconds.
+fn file_gets(path: str, text: str) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.tasks.Cancelled }
+{
+    for _ in 0..500 {
+        if std.sys.Fs.read_text(path)?.contains(text) { return true }
+        std.tasks.sleep(std.time.millis(10))?
+    }
+    false
+}
+
+test "every new ID after a conflict is stored and logged once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("state.json")?
+        provide { std.sys.Stdio.Capture } {
+            let .Some(kept) = open_store(path) else { assert false; return }
+            defer kept.release()
+            let ids = [kept.state().id, "b".repeat(32), "c".repeat(32)]
+            let network = Shared.new_mutex(exchange.Network.new(ids[0], new_own().url, 0))
+            defer network.release_mutex()
+            scope {
+                let keeping = fork { keep_new_id(kept, network, 5)? }
+                defer keeping.cancel()
+                for at in 1..3 {
+                    network.with_mutex { mut n => { n.registry.own_id = ids[at].clone() } }
+                    assert file_gets(path, "\"id\":\"${ids[at]}\"")?
+                }
+            }
+            let log = std.sys.Stdio.Capture.stderr_text()?.lines()
+            assert log.len() == 2
+            for at in 0..2 {
+                assert log[at].starts_with("error: ") && log[at].contains(ids[at]) && log[at].contains(ids[at + 1])
+            }
+        }
+    }
 }

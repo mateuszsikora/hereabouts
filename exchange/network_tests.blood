@@ -1,0 +1,171 @@
+namespace hereabouts.exchange
+
+/// Our own server is `a`, as in the tests of the registry.
+fn network_of(digit: str) -> Network {
+    let n = Network.new(id_of(digit), address(digit), T0)
+    n.publish(own_of(digit), wall(T0), T0)
+    n
+}
+
+/// A message with these entries arrives.
+fn Network.gets(mut n: Network, raws: Vec<str>, now: u64) -> Applied { n.receive(decode_all(raws), arrival(now)) }
+
+/// An entry of about this many bytes.
+fn large(digit: str, time: u64, bytes: u64) -> str {
+    raw_at(address(digit), digit, time, json(",'filler':'${"x".repeat(bytes)}'"))
+}
+
+/// The first digits of the IDs in a message.
+fn digits(message: Message) -> str {
+    std.text.join([one.id[0..1].clone() for one in decode_all(message.servers).entries], "")
+}
+
+const MANY: str = "bcdef0123456789"
+
+test "more than 512 KiB in total: every message fits, and every entry arrives within a few" {
+    let n = network_of("a")
+    for i in 0..MANY.len() { let _ = n.gets([large(MANY[i..i + 1], 1, 60_000)], T0) }
+    let c = id_of("c")
+    let missing = Set.new<str>()
+    for i in 0..MANY.len() { missing.insert(MANY[i..i + 1].clone()) }
+    for round in 0..2 {
+        let draft = n.draft(.Some(c.clone()), T0)
+        assert write_message(draft.message).len() <= MAX_MESSAGE_BYTES
+        let inside = digits(draft.message)
+        assert inside.starts_with("a") && inside.contains("c")
+        // Seven others next to the two that are always in.
+        assert inside.len() == 9 && draft.chosen.left_out == MANY.len() - 8
+        for i in 0..inside.len() { missing.remove(inside[i..i + 1]) }
+        // One line in the log, not one per message.
+        assert n.arrived(move draft, c) == (if round == 0 { MANY.len() - 8 } else { 0 })
+    }
+    assert missing.len() == 0
+}
+
+test "a message that did not arrive does not count, and every receiver has its own turn" {
+    let n = network_of("a")
+    for i in 0..MANY.len() { let _ = n.gets([large(MANY[i..i + 1], 1, 60_000)], T0) }
+    let first = n.draft(.Some(id_of("b")), T0)
+    let again = n.draft(.Some(id_of("b")), T0)
+    assert again.message == first.message
+    let other = n.draft(.Some(id_of("c")), T0)
+    assert n.arrived(move first, id_of("b")) > 0
+    assert n.draft(.Some(id_of("b")), T0).message != again.message
+    assert n.draft(.Some(id_of("c")), T0).message == other.message
+}
+
+test "a server whose entry we do not have gets everything in turn too, and one line in the log" {
+    let n = network_of("a")
+    for i in 0..MANY.len() { let _ = n.gets([large(MANY[i..i + 1], 1, 60_000)], T0) }
+    let stranger = "ab".repeat(16)
+    let seen = Set.new<str>()
+    let logged: Vec<u64> = []
+    for _ in 0..3 {
+        let draft = n.draft(.Some(stranger.clone()), T0)
+        let inside = digits(draft.message)
+        for i in 0..inside.len() { seen.insert(inside[i..i + 1].clone()) }
+        logged.push(n.arrived(move draft, stranger))
+    }
+    assert seen.len() == MANY.len() + 1
+    assert logged[0] > 0 && logged[1] == 0 && logged[2] == 0
+    // It goes on where it was when its entry comes.
+    let before = n.turn_of(stranger)
+    let _ = n.gets([json("{'id':'$stranger','time':1,'url':'http://dash-new.example.lan'}")], T0)
+    let draft = n.draft(.Some(stranger.clone()), T0)
+    assert n.arrived(move draft, stranger) == 0
+    assert n.strangers.is_empty() && n.turn_of(stranger).told.len() == before.told.len() + 1
+}
+
+test "when another server answers than expected, only what it got counts for it" {
+    let n = network_of("a")
+    for i in 0..MANY.len() { let _ = n.gets([large(MANY[i..i + 1], 1, 60_000)], T0) }
+    let (b, c) = (id_of("b"), id_of("c"))
+    // b was told everything, c nothing.
+    for _ in 0..3 {
+        let draft = n.draft(.Some(b.clone()), T0)
+        let _ = n.arrived(move draft, b)
+    }
+    let draft = n.draft(.Some(b.clone()), T0)
+    let of_b = n.turn_of(b)
+    let inside = digits(draft.message)
+    // The first message to c that was too large, although b had such messages before.
+    assert n.arrived(move draft, c) > 0
+    assert n.turn_of(b) == of_b
+    let of_c = n.turn_of(c)
+    assert of_c.told.len() == inside.len() && of_c.after == ""
+    for i in 0..inside.len() { assert of_c.told.contains(id_of(inside[i..i + 1])) }
+
+    // An address of which nobody knew who is there: b keeps its place.
+    let draft = n.draft(.None, T0)
+    let _ = n.arrived(move draft, b)
+    assert n.turn_of(b) == of_b
+}
+
+test "nobody fills the memory with receivers that do not exist" {
+    let n = network_of("a")
+    for i in 0..MAX_STRANGERS + 5 {
+        let draft = n.draft(.Some("${10_000 + i}"), T0)
+        let _ = n.arrived(move draft, "${10_000 + i}")
+    }
+    assert n.turns.is_empty() && n.strangers.len() == MAX_STRANGERS
+    let _ = n.gets([raw_of("b", 1), raw_of("c", 1)], T0)
+    let draft = n.draft(.Some(id_of("b")), T0)
+    let _ = n.arrived(move draft, id_of("b"))
+    assert n.turns.len() == 1 && n.turn_of(id_of("b")).told.len() == 3
+    // A server that is forgotten has no turn, and is in none.
+    let later = T0 + 7 * DAY_NS
+    let _ = n.gets([raw_of("b", 2)], later)
+    let _ = n.expire(later)
+    let draft = n.draft(.Some(id_of("b")), later)
+    let _ = n.arrived(move draft, id_of("b"))
+    assert n.turn_of(id_of("b")).told.len() == 2
+    let _ = n.expire(later + 7 * DAY_NS)
+    assert n.turns.is_empty()
+}
+
+test "our own entry is only published when it says something else" {
+    let n = network_of("a")
+    let time = time_in(n.registry, id_of("a"))
+    n.publish(own_of("a"), wall(T0 + MINUTE_NS), T0 + MINUTE_NS)
+    assert time_in(n.registry, id_of("a")) == time
+    n.publish(Own { services: [], ..own_of("a") }, wall(T0 + MINUTE_NS), T0 + MINUTE_NS)
+    assert time_in(n.registry, id_of("a")) > time
+}
+
+test "until the services are known there is no entry of our own, and the rest works" {
+    let n = Network.new(id_of("a"), address("a"), T0)
+    let _ = n.gets([raw_of("b", 5)], T0)
+    let draft = n.draft(.Some(id_of("b")), T0)
+    assert draft.message == Message { from: id_of("a"), servers: [raw_of("b", 5)] }
+}
+
+test "entries that are too large are remembered by ID" {
+    let n = network_of("a")
+    let huge = large("b", 1, 100 * 1024)
+    let _ = n.gets([huge.clone(), raw_of("c", 1), "5"], T0)
+    let _ = n.gets([huge.clone()], T0 + 5)
+    assert n.dropped().len() == 1
+    assert n.dropped().get_cloned(id_of("b")) == .Some(TooLarge { count: 2, last_bytes: huge.len(), last_at: T0 + 5 })
+    assert shown(n.registry, T0 + 5) == "a available, c available"
+}
+
+test "the last outcome of an address, and who answered there" {
+    let n = network_of("a")
+    let url = address("b")
+    assert n.last_try(url).is_none()
+    n.keep_outcome(url, .NotADashboard, 5)
+    assert n.last_try(url) == .Some(Tried { outcome: .NotADashboard, at: 5, answered: .None })
+    n.keep_outcome(url, .Ok { from: id_of("b") }, 6)
+    n.keep_outcome(url, .RedirectsToHttps, 7)
+    assert n.last_try(url) == .Some(Tried { outcome: .RedirectsToHttps, at: 7, answered: .Some(id_of("b")) })
+}
+
+test "only so many addresses are remembered, and the oldest goes first" {
+    let n = network_of("a")
+    for i in 0..MAX_REMEMBERED { n.keep_outcome("http://h$i.lan", .NotADashboard, i) }
+    n.keep_outcome("http://h0.lan", .NotADashboard, 5000)
+    n.keep_outcome("http://new.lan", .NotADashboard, 5001)
+    assert n.tried.len() == MAX_REMEMBERED
+    assert n.last_try("http://h0.lan").is_some() && n.last_try("http://new.lan").is_some()
+    assert n.last_try("http://h1.lan").is_none() && n.last_try("http://h2.lan").is_some()
+}

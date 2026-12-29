@@ -13,6 +13,10 @@ struct Own {
     docker_away: bool = false,
     /// The last write of our file failed (spec §8.6). The store knows it, whoever shows this asks there.
     unsaved: bool = false,
+    /// So many services are missing in what other servers get (spec §4.4).
+    left_out: u64 = 0,
+    /// Docker is still to be asked for the name, and `name` only stands in for it (spec §8.1).
+    name_pending: bool = false,
 }
 
 /// The answer to `GET /api/v1/servers` (spec §7.4).
@@ -41,6 +45,10 @@ const OLD_LIST: str = "Docker does not answer. The list of this server may be ou
 
 const UNSAVED: str = "The file /data/state.json could not be written, for example because the disk was full. The log says why. Solve that and restart the container: this server may have another ID then, and addresses that were added may be missing."
 
+fn too_many(left_out: u64) -> str {
+    "This server has too many services. The list here is complete, but the pages of other servers leave out the end of the alphabet. Services missing there: $left_out. Hide containers that nobody needs with the label hereabouts.hide=true; they disappear here too."
+}
+
 fn servers(own: Own) -> Servers {
     let warnings: Vec<str> = []
     if own.lists.current.is_none() {
@@ -48,6 +56,7 @@ fn servers(own: Own) -> Servers {
     } else if own.docker_away {
         warnings.push(OLD_LIST.clone())
     }
+    if own.left_out > 0 { warnings.push(too_many(own.left_out)) }
     if own.unsaved { warnings.push(UNSAVED.clone()) }
     Servers {
         servers: [Server { name: own.name.clone(), url: own.url.clone(), is_self: true, services: own.lists.current.clone() }],

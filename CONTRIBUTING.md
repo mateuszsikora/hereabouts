@@ -82,7 +82,7 @@ In a second terminal, this answers `200` with the body `ok`:
 curl -i localhost:8080/healthz
 ```
 
-Outside a container there is usually no `/data`, so the log and the page warn that `/data/state.json` cannot be written, and every start has a new ID. Nothing else depends on it. On macOS there is no `/run` either, so `forget` does not work there.
+Outside a container there is usually no `/data`, so the log and the page warn that `/data/state.json` cannot be written, and every start has a new ID. Nothing else depends on it. On macOS there is no `/run` either, so `forget` and `debug` do not work there.
 
 Ctrl-C stops the program, and `docker stop example-gallery` the container.
 

@@ -42,7 +42,7 @@ fn BadEntry.text(e: BadEntry) -> str {
 
 /// `id` is there when at least that could be read.
 @derive(Eq, Show)
-struct Dropped { id: Option<str>, reason: BadEntry }
+struct Dropped { id: Option<str>, reason: BadEntry, bytes: u64 }
 
 struct Entries { entries: Vec<Entry>, dropped: Vec<Dropped> }
 
@@ -66,7 +66,7 @@ fn decode_all(raws: Vec<str>) -> Entries {
     for raw in raws {
         match try decode(raw) {
             .Ok(entry) => all.entries.push(move entry),
-            .Err(reason) => all.dropped.push(Dropped { id: id_in(std.json.Cursor.new(raw)), reason }),
+            .Err(reason) => all.dropped.push(Dropped { id: id_in(std.json.Cursor.new(raw)), reason, bytes: raw.len() }),
         }
     }
     all
@@ -163,7 +163,27 @@ priv fn is_link(text: str) -> bool {
     !rest.is_empty() && !rest.starts_with("/") && std.bytes.of_str(rest).all { b => b > ' ' && b != 127 }
 }
 
-/// Our own entry. The caller keeps it under the limit of 64 KiB (spec §4.4).
+/// What our own entry can say within the limit of 64 KiB: without services from the end of the
+/// alphabet until it fits (spec §4.4). `services` is sorted by name.
+fn own_that_fits(name: str, url: str, services: Vec<hereabouts.docker.Service>) -> Own {
+    let own = Own { name: name.clone(), services: services.clone() }
+    if largest(url, own) <= MAX_ENTRY_BYTES { return own }
+    own.services = []
+    own.truncated = true
+    let size = largest(url, own)
+    for service in services {
+        // One byte more for the comma.
+        size += std.json.encode(service).len() + 1
+        if size > MAX_ENTRY_BYTES { break }
+        own.services.push(service.clone())
+    }
+    own
+}
+
+/// The size of our entry with the ID and the time that need the most room.
+priv fn largest(url: str, own: Own) -> u64 { write("0".repeat(32), MAX_TIME, url, own).raw.len() }
+
+/// Our own entry. `own_that_fits` keeps it under the limit.
 priv fn write(id: str, time: u64, url: str, own: Own) -> Entry {
     let raw = std.json.encode(Written {
         id: id.clone(), time, url: url.clone(), name: own.name.clone(), services: own.services.clone(),

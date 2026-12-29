@@ -34,6 +34,7 @@ A chain a → b → c is enough: the servers tell each other about the rest. It 
 - When the only server between two others fails, the servers behind it look dead.
 - A server that lost power looks alive for about 15 minutes, then the page says when it was last seen. Through intermediaries the news can take 5 minutes more per hop.
 - The container must be able to resolve the names of the other dashboards. `.local` names do not work, and Compose sometimes needs `dns:`.
+- Dashboards reach each other over IPv4 only.
 - Links are wrong when nginx-proxy listens on a port other than 80 and 443, also when only one container or host has such an external port.
 - Anyone on the local network can add a fake server or replace an entry. This is accepted in a trusted network.
 - The container needs `docker.sock` and runs as root, like nginx-proxy (§9.3).
@@ -169,7 +170,7 @@ A normal deployment takes a service down and up within seconds. Nobody else need
 - An entry without a valid `id`, `time` or `url` (§4.2) is dropped.
 - A mistake in any other field does not stop the entry from being passed on. Only the bad service or link is left out on our page.
 - A change of the rules for `id`, `time` or `url` therefore needs a new `protocol` number. Otherwise older servers would silently drop new entries.
-- An entry above 64 KiB is dropped. The rest of the message is used.
+- An entry above 64 KiB is dropped. The rest of the message is used. An entry that is nested too deep is the one exception: it costs the whole message (§4.4).
 
 ### 3.2 Which version wins
 
@@ -193,6 +194,7 @@ An entry with **our** ID can arrive that we did not send: with a higher `time`, 
 - Sending again and drawing an ID happen at most once a minute, so no loop can arise.
 - After the change the old ID is an ordinary foreign entry. The server no longer reacts to it as its own.
 - An older entry of ours (lower `time`) that a neighbour still has is normal and is ignored.
+- The answer to the message that showed the conflict has the new ID already. The file gets it within seconds.
 - Until we have published an entry since our start, there is nothing to compare with: only the `time` is taken over from an entry with the same `url`, however long ago the start was, and one with a different `url` is ignored.
 - One more case is always a conflict: an answer whose writer has our ID and a different `url` (§5.4).
 
@@ -234,9 +236,14 @@ Two servers tell each other everything they know in one request, `POST /api/v1/e
 }
 ```
 
-- `from` is the ID of whoever wrote the message.
+- The text is UTF-8. `protocol` is the version of the format; this document describes version 1.
+- `from` is the ID of whoever wrote the message, in the form of §4.2.
 - `servers` has the writer's own entry with the settled list (§2.8), and every entry that is to be passed on: those of servers that are not dead (§6.1) and not hidden (§3.5).
 - The answer always includes the entry of the server that asked, if we know it, even when we consider it dead. That is how a server with a wrong clock learns its last `time`.
+- As long as Docker has not answered since the start, there is no settled list. The message then has no entry of the writer, and everything else as usual. An empty or missing list of services would look like a change to the others. They keep what they know, and without a rise the server becomes stale and dead for them (§6.1) until Docker answers ([ADR 0011](ADR/0011-no-entry-before-the-first-list.md)).
+- Without `SERVER_NAME` the entry also waits until the first attempt to read the name from Docker has ended (§8.1), so that others do not see the name change right after a start. When that attempt fails, the entry goes out with the host of the address as its name.
+- An answer without the entry of its writer is as valid as any other. Only when its `from` is our own ID does something stay open, namely whether we asked ourselves (§5.4).
+- The order of `servers` means nothing. That an entry is missing means nothing either: it may not have fit (§4.4).
 - Unknown fields are ignored in the message and kept in the entries (§3.1).
 
 ### 4.2 Entry
@@ -254,12 +261,21 @@ A service has `name`, `urls`, `state` (§2.2) and, only when there are any, `pat
 
 "Not required" is about receiving: such an entry is still stored and passed on. Our own entry always has `name` and `services`.
 
+`name` and `state` of a service are texts, `urls` and `patterns` lists of texts. A service without `name`, `urls` or a known `state`, and a link that starts with neither `http://` nor `https://`, are left out on the page and stay in the entry.
+
 ### 4.3 Receiving
 
-- `Content-Type` must be `application/json`, otherwise the answer is `415`. This also keeps forms on other web pages from sending messages.
-- A body above 512 KiB: `413`.
-- Something that is not our JSON: `400`.
-- A `protocol` we do not support: `409` with `{"error": "unsupported protocol", "supported": [1]}`.
+The answer to a message is `200` with our own message, as `application/json`. Everything else is refused, and nothing of it is merged. A refusal has a JSON object with `error`, a text for people, except for `413` and `408`.
+
+| Status | When |
+|---|---|
+| `415` | `Content-Type` is not `application/json`; a parameter such as `charset` is ignored. This also keeps forms on other web pages from sending messages |
+| `413` | the body is above 512 KiB |
+| `408` | the request is not complete after 5 seconds (§4.4); the connection is closed |
+| `409` | a `protocol` we do not support, with `{"error": "unsupported protocol", "supported": [1]}`. Then nothing else of the message is looked at, because another version may differ in everything |
+| `400` | anything else that is not our JSON, for example without `from` or `servers`, or with a `from` that is not an ID |
+
+- One bad entry does not make the message bad (§3.1), with one exception: a message that is nested deeper than 128 levels (§4.4) is not JSON for us, and an entry in it can be the cause.
 - We merge first and then build the answer, so that the answer already has the result.
 
 ### 4.4 Limits
@@ -267,10 +283,15 @@ A service has `name`, `urls`, `state` (§2.2) and, only when there are any, `pat
 Sizes count bytes, not characters.
 
 - **512 KiB** for a request and the same for an answer. nginx allows 1 MB by default.
-- **64 KiB** for one entry. When our own is larger, services are removed from the end of the alphabet until it fits, and `"truncated": true` is added. Our page shows the error "too many services". Others see that the list is not complete.
-- When the whole list does not fit, entries of **other** servers are left out, and this is logged. First come the entries with new content, then the rest in turn: each message to a given server starts where the last one to that server ended. So no entry is left out for good.
+- **64 KiB** for one entry. When our own is larger, services are removed from the end of the alphabet until it fits, and `"truncated": true` is added. Our page still has the whole list and shows the error "too many services". Others see that the list is not complete.
+- **128 levels** of nested objects and lists for a message, where its outermost object is the first level. So an entry has 126 levels at most, counted from its own object. A deeper message is refused as a whole with `400`, and as an answer it is not a valid one (§4.5). Nobody may write a deeper entry, and an implementation that can read one drops it and does not pass it on: its messages would be refused by the others. The entries of §4.2 need 4 levels; the rest is room for later fields.
+- When the whole list does not fit, entries of **other** servers are left out. First come the entries with new content (§3.6), then the rest in turn: each message to a given server starts where the last one to that server ended. So no entry is left out for good, as long as the turn is kept.
+- "New" means that no message of ours to that server had this content yet. An entry that was not passed on for a while, because it was dead or hidden, is not new when it comes back with the same content. The oldest news come first. The turn goes by ID and begins again after the highest one. An entry that does not fit ends the message, so that smaller ones do not overtake it for ever.
+- Requests and answers to one server share its turn. A request without a valid answer does not count. When another server answers than the one that the request was made for, the entries count as sent to the one that answered, and its turn stays where it was.
+- Of servers whose entry we do not have, only the 100 that we heard from last keep their turn. For any other of them it begins again, and so does the line in the log.
+- The log has one line when messages to a server begin to be too large, not one per message.
 - Our own entry and the entry of the receiver are always in.
-- **5 seconds** for a whole request, from connecting to the last byte.
+- **5 seconds** for a whole request, from connecting to the last byte. Whoever sends gives up then, and whoever receives closes the connection when a request is not complete by then.
 
 ### 4.5 Outcome of a request
 
@@ -284,7 +305,22 @@ Requests always go over `http://`. Redirects are not followed. The outcome is on
 | `not_a_dashboard` | any other answer that is not ours |
 | `unreachable(reason)` | the name does not resolve, no connection, or too slow |
 
-A server with another version is only reported; the exchange with everybody else goes on.
+- A valid answer has the status `200` and is a message (§4.1). Its `Content-Type` does not matter.
+- "Too slow" is 5 seconds (§4.4). A connection that breaks before the answer is complete counts as unreachable too. When the resolver of the machine itself needs longer than 5 seconds, the outcome comes as late as its answer.
+- The entries of a valid answer are merged like those of a request, but its `from` can also show a cloned server (§3.4).
+- A server with another version is only reported; the exchange with everybody else goes on.
+
+### 4.6 Trying it by hand
+
+This asks a dashboard for everything it knows and tells it nothing:
+
+```sh
+curl -s http://dashboard.server-a.example.lan/api/v1/exchange \
+  -H 'Content-Type: application/json' \
+  -d '{"protocol":1,"from":"00000000000000000000000000000000","servers":[]}'
+```
+
+When the list does not fit into one message (§4.4), asking again brings the next part.
 
 ## 5. Sending
 
@@ -324,8 +360,9 @@ An example is an IP address typed by hand and the name from the entry.
 
 - `PEERS` may contain our own address, also as an IP address, so that every server can have the same configuration.
 - When the answer comes from ourselves, we skip the address without a line in the log. We check it again once an hour, because an IP address can move to another machine.
-- The answer comes from ourselves when `from` is our ID, the entry has our `url`, and its `time` is not higher than ours.
+- The answer comes from ourselves when `from` is our ID, the entry of that ID in it has our `url`, and its `time` is not higher than ours.
 - Our ID in `from` with a **different** `url` is always a cloned server, also with a lower `time`. This is the conflict of §3.4. An old entry of ours that a neighbour returns does not count, because then `from` is the neighbour's ID.
+- Our ID in `from` **without** an entry of that ID decides nothing. It can be ourselves before our first entry (§4.1), or a cloned server before its own. There is no conflict and no line in the log, and the address is not skipped for an hour but tried again in the next round. Once the entry is there, the answer shows which of the two it is.
 
 ## 6. Availability
 
@@ -375,7 +412,7 @@ server-c  offline, last seen 2 h ago
 
 - Docker does not answer: the last list stays, with a warning above it. When there was no list yet, the page says so instead of "no services".
 - An empty list says how to make a service appear: `VIRTUAL_HOST` on a container.
-- A truncated list says that it is not complete. Our own page shows the error "too many services" (§4.4).
+- A truncated list says that it is not complete. Our own page shows the error "too many services", with how many are missing for the others (§4.4).
 - Two live servers with one address (§3.5), and a conflict of IDs (§3.4): each warning says what to do about it.
 - The file cannot be written (§8.6): a warning.
 
@@ -437,10 +474,11 @@ server-c  offline, last seen 2 h ago
 | `unreachable` | No connection. If that server can reach this one, add this address over there instead. |
 | `redirect` | The address redirects to `https`. Set `HTTPS_METHOD=noredirect` on that dashboard. |
 | `incompatible` | That dashboard has a version that this one does not understand. |
+| `not-ready` | The dashboard there has not read its services from Docker yet. Try again in a moment. (Nothing is stored.) |
 
 - An unknown code shows nothing. The page never repeats text from the URL, so a prepared link cannot put words on it.
 - Only `added` stores the address.
-- "Self" is recognised as in §5.4.
+- "Self" is recognised as in §5.4. When the answer has our ID and no entry of that ID, which decides nothing there, the code is `not-ready`.
 - Other requests are answered as usual while the form waits.
 
 ### 7.6 Protection of the form
@@ -501,7 +539,7 @@ These are set on the container of the dashboard:
 | `DEFAULT_SCHEME` | `http` | scheme of links to services when certificates are configured outside the containers' variables; `http` or `https` |
 | `PEERS` | empty | addresses of other dashboards, separated by commas |
 
-When `SERVER_NAME` is not set and Docker does not answer at start, the host of our address is the name until Docker answers.
+When `SERVER_NAME` is not set and Docker does not answer at start, the host of our address is the name until Docker answers. Other servers get no entry of ours before Docker was asked (§4.1).
 
 ### 8.2 Reasons to stop at start
 
@@ -599,7 +637,9 @@ An unknown subcommand prints the list of subcommands and exits with 2.
 - every known entry: name, ID, address, status, time since the last rise, size, hidden or not, and dropped versions that were too large;
 - every address we send to: where it comes from (`PEERS`, manual, learned), which ID answered, the last outcome and when.
 
-It asks through the control socket (§8.7) and is not available over the network.
+An address without a request so far is "not tried yet". IDs of which only too large versions arrived are listed too, because nothing else says why such a server is missing. Names from other servers are cut after 100 characters, and control characters in them become `?`, because they could change what the terminal shows.
+
+It asks through the control socket (§8.7) and is not available over the network. When the program does not answer, it ends like `forget`.
 
 **`hereabouts healthcheck`** asks `http://127.0.0.1:8080/healthz` with a limit of 3 seconds and exits with 0 or 1.
 
@@ -609,6 +649,7 @@ It asks through the control socket (§8.7) and is not available over the network
 
 - The program listens on port 8080 on all addresses.
 - `GET /healthz` answers `200` with the body `ok`. It says that the process can answer, nothing more. In particular it stays `200` when Docker does not respond.
+- `POST /api/v1/exchange` is for other dashboards (§4). Its limits of 512 KiB and 5 seconds hold for every request.
 - An unknown path answers `404`, a known path with the wrong method `405`.
 - `SIGTERM` and `SIGINT` stop the program with exit code 0, after open requests got up to 5 seconds to finish.
 - The log goes to standard error, one line per event. The first line says the version.

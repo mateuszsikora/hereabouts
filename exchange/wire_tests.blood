@@ -1,0 +1,132 @@
+namespace hereabouts.exchange
+
+test "a message reads back as it was written, byte for byte" {
+    let one = json("{ 'id' : '${id_of("b")}', 'time':5,'url':'http://dash-b.example.lan', 'future': 1.0}")
+    let message = Message { from: id_of("a"), servers: [raw_of("a", 1), one] }
+    let text = write_message(message)
+    assert text.starts_with(json("{'protocol':1,'from':'${id_of("a")}','servers':[{'id':"))
+    assert read_message(std.bytes.of_str(text))? == message
+    let empty = Message { from: id_of("a"), servers: [] }
+    assert write_message(empty) == json("{'protocol':1,'from':'${id_of("a")}','servers':[]}")
+    assert read_message(std.bytes.of_str(write_message(empty)))? == empty
+}
+
+fn problem_with(text: str) -> Option<BadMessage> { (try read_message(std.bytes.of_str(json(text)))).err() }
+
+test "what is not a message" {
+    let from = "'from':'${id_of("a")}'"
+    let cases: Vec<(str, Option<BadMessage>)> = [
+        ("{'protocol':1,$from,'servers':[],'future':{'x':[1]}}", .None),
+        // What is in the list is judged later, one by one.
+        ("{'protocol':1,$from,'servers':[5,null,{}]}", .None),
+        ("", .Some(.Unreadable)), ("<html>", .Some(.Unreadable)), ("null", .Some(.Unreadable)), ("[]", .Some(.Unreadable)), ("{}", .Some(.Unreadable)),
+        ("{'protocol':1,$from,'servers':[]", .Some(.Unreadable)),
+        ("{'protocol':'1',$from,'servers':[]}", .Some(.Unreadable)),
+        ("{$from,'servers':[]}", .Some(.Unreadable)),
+        ("{'protocol':1,'servers':[]}", .Some(.Unreadable)),
+        ("{'protocol':1,'from':'A','servers':[]}", .Some(.Unreadable)),
+        ("{'protocol':1,$from}", .Some(.Unreadable)),
+        ("{'protocol':1,$from,'servers':{}}", .Some(.Unreadable)),
+        // Another version may differ in everything else.
+        ("{'protocol':2}", .Some(.Protocol)), ("{'protocol':0,$from,'servers':[]}", .Some(.Protocol)),
+    ]
+    for (text, expected) in cases { assert problem_with(text) == expected }
+    assert (try read_message(b"\xff")).err() == .Some(.Unreadable)
+}
+
+/// What `outgoing` returns for these servers, each with an entry of this many bytes.
+fn out_of(servers: Vec<(str, u64, u64)>) -> Vec<Outgoing> {
+    [Outgoing { id: id.clone(), raw: "x".repeat(bytes), revision } for (id, bytes, revision) in servers]
+}
+
+/// The IDs in the message, which are one letter here. Their entries are told apart by their size.
+fn ids_in(chosen: Chosen, out: Vec<Outgoing>) -> str {
+    let ids = ""
+    for raw in chosen.servers {
+        for one in out { if one.raw.len() == raw.len() { ids.push(one.id) } }
+    }
+    ids
+}
+
+/// The bytes of a message around the entries.
+fn frame() -> u64 { write_message(Message { from: "a", servers: [] }).len() }
+
+test "what has new content comes first, then everyone in turn" {
+    // Our own entry is a, the receiver is e, and three of the others fit.
+    let out = out_of([("a", 101, 1), ("b", 102, 2), ("c", 103, 3), ("d", 104, 4), ("e", 105, 5), ("f", 106, 6), ("g", 107, 7)])
+    let max = frame() + 101 + 105 + 3 * 107 + 5
+    let turn = Turn {}
+    let seen: Vec<str> = []
+    for _ in 0..5 {
+        let chosen = choose(out.clone(), "a", .Some("e"), turn, max)
+        seen.push(ids_in(chosen, out))
+        assert chosen.left_out == 2
+        turn.add(chosen, true)
+        assert turn.is_cut
+    }
+    // At first everything is new. f and g were left out, so they come first and the turn goes on.
+    assert seen == ["aebcd", "aefgb", "aecdf", "aegbc", "aedfg"]
+
+    let changed = out_of([("a", 101, 1), ("b", 102, 2), ("c", 103, 9), ("d", 104, 8), ("e", 105, 5), ("f", 106, 6), ("g", 107, 7)])
+    let next = choose(changed.clone(), "a", .Some("e"), turn, max)
+    // The older news first. The turn was at g.
+    assert ids_in(next, changed) == "aedcb"
+    assert next.after == "b"
+}
+
+test "a large entry is not overtaken for ever" {
+    let out = out_of([("a", 1, 1), ("b", 100, 2), ("c", 2, 3), ("d", 3, 4)])
+    let turn = Turn {}
+    let seen: Vec<str> = []
+    for _ in 0..4 {
+        let chosen = choose(out.clone(), "a", .None, turn, frame() + 1 + 100 + 2 + 3)
+        seen.push(ids_in(chosen, out))
+        turn.add(chosen, true)
+    }
+    assert seen == ["abc", "ad", "abc", "ad"]
+}
+
+test "our own entry and the one of the receiver are in even when nothing else fits" {
+    let out = out_of([("a", 1, 1), ("b", 2, 2), ("c", 3, 3)])
+    let chosen = choose(out.clone(), "a", .Some("c"), Turn {}, 0)
+    assert ids_in(chosen, out) == "ac"
+    assert chosen.left_out == 1
+}
+
+test "a message that another server got, or that was overtaken, does not undo a turn" {
+    let turn = Turn { after: "c", told: Map.new(), is_cut: true }
+    turn.told.insert("b", 7)
+    turn.told.insert("c", 3)
+    let chosen = Chosen { servers: [], sent: [("b", 5), ("d", 4)], left_out: 0, after: "d" }
+    turn.add(chosen, false)
+    assert turn.after == "c" && !turn.is_cut
+    assert [turn.told.get_cloned(id) ?? 0 for id in ["b", "c", "d"]] == [7, 3, 4]
+    turn.add(chosen, true)
+    assert turn.after == "d"
+}
+
+test "an entry that was not passed on for a while is not new when it comes back" {
+    let out = out_of([("a", 1, 1), ("b", 2, 2), ("c", 3, 3)])
+    let turn = Turn {}
+    turn.add(choose(out.clone(), "a", .None, turn, 1000), true)
+    turn.add(choose(out_of([("a", 1, 1), ("c", 3, 3)]), "a", .None, turn, 1000), true)
+    // Only its turn brings it: c is next after b.
+    turn.after = "b"
+    assert ids_in(choose(out.clone(), "a", .None, turn, 1000), out) == "acb"
+}
+
+/// A message with an entry that has this many levels.
+fn with_levels(levels: u64) -> str {
+    let inner = levels - 1
+    write_message(Message { from: id_of("b"), servers: [
+        raw_at(address("b"), "b", 1, json(",'future':${"[".repeat(inner)}${"]".repeat(inner)}")), raw_of("c", 1),
+    ] })
+}
+
+test "an entry has 126 levels at most, and we can pass on all that we take" {
+    // The limit is the one of Blood's JSON. The spec names it (spec §4.4), because others have to keep to it.
+    assert problem_with(with_levels(127)) == .Some(.Unreadable)
+    let taken = read_message(std.bytes.of_str(with_levels(126)))?
+    assert decode_all(taken.servers).entries.len() == 2
+    assert read_message(std.bytes.of_str(write_message(taken)))? == taken
+}
