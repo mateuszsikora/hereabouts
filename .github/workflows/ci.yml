@@ -139,3 +139,18 @@ jobs:
       - name: the file on disk, the subcommands and a message
         if: ${{ !cancelled() && matrix.arch == 'amd64' }}
         run: image/state-test.sh hereabouts:amd64
+
+      # Here and not in a job of its own, which would have to build the image again.
+      - name: scenarios
+        id: scenarios
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        # The runner gives up before that, because it writes no logs when it is stopped from outside.
+        timeout-minutes: 10
+        run: python3 e2e/run.py --image hereabouts:amd64 --jobs 3 --limit 480 --logs "$RUNNER_TEMP/scenarios"
+
+      - name: logs of the scenarios
+        if: ${{ !cancelled() && steps.scenarios.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenarios
+          path: ${{ runner.temp }}/scenarios

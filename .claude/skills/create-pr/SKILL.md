@@ -57,6 +57,7 @@ Stage new files by name first, because `check-refs.py` reads only what Git track
 | `web/` | the same, and `node --test web/*_tests.mjs web/*/*_tests.mjs` |
 | `demo/` or the program | `node --test demo/*_tests.mjs`; it needs `wasm-ld` |
 | `store/`, `control/` or the start of the program | the checks of the program, and `image/state-test.sh <image>` on a new image |
+| `exchange/`, `docker/`, `test_time.blood` or `e2e/`, or when or where something is sent | `python3 e2e/run.py` (`e2e/README.md`) |
 
 Read the hints of `check-refs.py`; a hint can be a wrong number. Write down what each command showed. Only that goes under Verification.
 

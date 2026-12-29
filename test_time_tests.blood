@@ -1,0 +1,52 @@
+namespace hereabouts.test_time
+
+test "without the variables nothing changes" {
+    let time = TestTime { speedup: check_speedup("")?, offset_s: check_offset("")? }
+    assert time == TestTime {}
+    assert time.warnings().is_empty()
+    for ms in [0i64, 1, 5, 500, 300_000] { assert time.pause_ms(ms) == ms }
+    for ns in [0u64, 1, 300_000_000_000, std.u64.MAX] { assert time.wait_ns(ns) == ns }
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.millis(70_000))
+        provide { Clock(time, 5_000_000_000) } {
+            assert std.sys.Clock.now() == 70_000_000_000
+            assert std.sys.Clock.wall().ns == 70_000_000_000
+        }
+    }
+}
+
+test "time passes faster from the start on, and the time of day does not" {
+    let time = TestTime { speedup: 60, offset_s: -86_400 }
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.millis(200_000_000))
+        let began = std.sys.Clock.now()
+        provide { Clock(time, began) } { assert std.sys.Clock.now() == began }
+        std.sys.Clock.Test.advance(std.time.millis(5000))
+        provide { Clock(time, began) } {
+            assert std.sys.Clock.now() == began + 300_000_000_000
+            assert std.sys.Clock.wall().ns == 200_005_000_000_000 - 86_400_000_000_000
+        }
+    }
+}
+
+test "waits get shorter, but no loop goes round without a pause" {
+    let time = TestTime { speedup: 60 }
+    assert [time.pause_ms(ms) for ms in [300_000i64, 1000, 500, 5, 0]] == [5000, 16, 10, 5, 0]
+    // Never too early.
+    assert [time.wait_ns(ns) for ns in [0u64, 1, 60, 61, 300_000_000_000]] == [0, 1, 1, 2, 5_000_000_000]
+}
+
+test "values that make no sense are refused, and the others are loud" {
+    for given in ["0", "-1", "1.5", "fast", "10001", "99999999999999999999"] {
+        assert (try check_speedup(given)) is .Err(_)
+    }
+    for given in ["yesterday", "1.5", "315360001", "-315360001", "-99999999999999999999"] {
+        assert (try check_offset(given)) is .Err(_)
+    }
+    let time = TestTime { speedup: check_speedup("60")?, offset_s: check_offset("-86400")? }
+    assert time == TestTime { speedup: 60, offset_s: -86_400 }
+    let warnings = time.warnings()
+    assert warnings.len() == 2
+    assert warnings[0].starts_with("WARNING: ") && warnings[0].contains("HEREABOUTS_TEST_SPEEDUP") && warnings[0].contains(" 60 times")
+    assert warnings[1].starts_with("WARNING: ") && warnings[1].contains("HEREABOUTS_TEST_CLOCK_OFFSET") && warnings[1].contains("-86400 seconds")
+}

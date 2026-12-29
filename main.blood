@@ -152,7 +152,7 @@ fn follow_docker(
         let error = follow_once(socket, limits, pace, settings.default_scheme, own, mut progress)?
         if error is .Cancelled { fail std.tasks.Cancelled {} }
         docker_is_away(own, mut progress.logged, error)
-        std.tasks.sleep(std.time.millis(pace.pause_ms(progress.failed)))?
+        std.tasks.sleep(std.time.millis(pace.time.pause_ms(pace.pause_ms(progress.failed))))?
         progress.failed += 1
     }
 }
@@ -195,7 +195,7 @@ fn follow_once(
         }
         loop {
             // Also after connecting, because Docker may answer a moment before it begins to watch.
-            std.tasks.sleep(std.time.millis(pace.gather_ms))?
+            std.tasks.sleep(std.time.millis(pace.time.pause_ms(pace.gather_ms)))?
             while news.try_recv() is .Ok(one) {
                 if one is .Ended { error } { return error }
             }
@@ -207,7 +207,7 @@ fn follow_once(
                 progress.needs_name = !read_name(socket, limits, own, mut progress.logged)?
             }
             // A stream that is silent may also be a Docker that is gone. The next reading shows it.
-            if next_news(news, pace.read_every_ms)? is .Some(.Ended { error }) { return error }
+            if next_news(news, pace.time.pause_ms(pace.read_every_ms))? is .Some(.Ended { error }) { return error }
         }
     }
 }
@@ -391,6 +391,8 @@ fn read_config() -> Option<config.Config> needs { std.sys.Env, std.sys.Stdio } {
             server_name: variable("SERVER_NAME")?,
             default_scheme: variable("DEFAULT_SCHEME")?,
             peers: variable("PEERS")?,
+            test_speedup: variable("HEREABOUTS_TEST_SPEEDUP")?,
+            test_clock_offset: variable("HEREABOUTS_TEST_CLOCK_OFFSET")?,
         })?)
     } catch {
         NotText { name } => { log("cannot start: $name is not valid UTF-8"); .None },
@@ -496,6 +498,7 @@ pub fn main() -> u8 {
         }
         log("hereabouts $VERSION")
         let .Some(settings) = read_config() else { return 1 }
+        for warning in settings.time.warnings() { log(warning) }
         let own = Shared.new_mutex(own_at_start(settings))
         defer own.release_mutex()
         try {
@@ -505,10 +508,12 @@ pub fn main() -> u8 {
             defer signals.close() ?? ()
             let .Some(kept) = open_store(store.PATH) else { return 1 }
             defer kept.release()
-            let network = Shared.new_mutex(exchange.Network.new(kept.state().id, settings.url, std.sys.Clock.now()))
+            let began = std.sys.Clock.now()
+            let network = Shared.new_mutex(exchange.Network.new(kept.state().id, settings.url, began))
             defer network.release_mutex()
-            let sender = exchange.Sender.new(std.sys.Clock.now())
+            let sender = exchange.Sender.new(began)
             defer sender.release()
+            sender.time = settings.time
             let pool = http.WorkerPool.new(http.WorkerConfig {})?
             defer pool.release()
             let (server, handle) = http.BoundServer.bind(http.ServerConfig {
@@ -519,9 +524,10 @@ pub fn main() -> u8 {
             })?
             defer handle.release()
             log("listening on port $PORT")
-            provide {
+            // In a test (test_time.blood) our own code gets a faster clock. The client here and the server
+            // below keep the one of the machine, because the limits of a request do not change.
+            provide { http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } { provide { test_time.Clock(settings.time, began) } { provide {
                 Routes.Memory(own, kept, network, sender), http.Exchange.FromApp,
-                http.DnsLookup, http.ClientFetch(PLAIN_HTTP),
                 Routes.Waiting(Waiting { kept: kept.share(), network: network.share(), sender: sender.share() }), http.WorkerLane.FromPool(pool),
                 http.SseHub.None, http.Ticker.None, http.PipeLane.None,
             } {
@@ -530,19 +536,19 @@ pub fn main() -> u8 {
                     defer workers.join_ok()
                     defer pool.close()
                     // Next to the server, so that a slow Docker does not delay it.
-                    let following = fork { follow_docker(DOCKER_SOCKET, docker.Limits {}, docker.Pace {}, settings, own)? }
+                    let following = fork { follow_docker(DOCKER_SOCKET, docker.Limits {}, docker.Pace { time: settings.time }, settings, own)? }
                     defer following.cancel()
-                    let settling = fork { settle_lists(own, network, sender, SETTLE_EVERY_MS)? }
+                    let settling = fork { settle_lists(own, network, sender, settings.time.pause_ms(SETTLE_EVERY_MS))? }
                     defer settling.cancel()
-                    let keeping = fork { keep_what_is_known(kept, network, KEEP_EVERY_MS)? }
+                    let keeping = fork { keep_what_is_known(kept, network, settings.time.pause_ms(KEEP_EVERY_MS))? }
                     defer keeping.cancel()
                     let answering = fork { answer_subcommands(control.SOCKET, kept, network, settings.peers) }
                     defer answering.cancel()
                     let sending = fork { keep_sending(settings.peers, kept, network, sender)? }
                     defer sending.cancel()
-                    server.run_on_signals(signals)?
+                    provide { std.sys.Clock.Live } { server.run_on_signals(signals)? }
                 }
-            }
+            } } }
             log("stopped")
             0
         } catch {

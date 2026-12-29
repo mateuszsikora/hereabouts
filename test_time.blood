@@ -1,0 +1,77 @@
+/// Another time for the program, for the scenarios in `e2e/` and nothing else: `e2e/README.md` has
+/// the two variables. Without them the clock is the one of the machine and no wait changes.
+namespace hereabouts.test_time
+
+/// The fastest one. A week then takes a minute.
+const MAX_SPEEDUP: u64 = 10_000
+/// Ten years, in seconds.
+const MAX_OFFSET_S: i64 = 315_360_000
+
+/// No wait of a loop gets shorter than this, or the program would do nothing but look.
+priv const SHORTEST_PAUSE_MS: i64 = 10
+
+@derive(Copy, Eq, Show)
+struct TestTime {
+    /// So many times faster is the clock that the rules of the spec use, and so are the pauses of the
+    /// loops. What stays in real time, such as the limits of one request, is in `e2e/README.md`.
+    speedup: u64 = 1,
+    /// Added to the time of day, in seconds.
+    offset_s: i64 = 0,
+}
+
+/// Why a value cannot be used. Completes a sentence that starts with the variable.
+@derive(Eq, Show)
+struct BadTime { problem: str }
+
+/// Empty means not set.
+fn check_speedup(given: str) -> u64 fails { BadTime } {
+    if given.is_empty() { return 1 }
+    let bad = BadTime { problem: "is $given: set it to a whole number from 1 to $MAX_SPEEDUP" }
+    let speedup = std.num.parse_u64(given) ?? fail bad
+    if speedup < 1 || speedup > MAX_SPEEDUP { fail bad }
+    speedup
+}
+
+/// Empty means not set.
+fn check_offset(given: str) -> i64 fails { BadTime } {
+    if given.is_empty() { return 0 }
+    let bad = BadTime { problem: "is $given: set it to a whole number of seconds from -$MAX_OFFSET_S to $MAX_OFFSET_S" }
+    let offset_s = std.num.parse_i64(given) ?? fail bad
+    if offset_s < -MAX_OFFSET_S || offset_s > MAX_OFFSET_S { fail bad }
+    offset_s
+}
+
+/// What the log says at start about a program that is not one for use.
+fn TestTime.warnings(t: TestTime) -> Vec<str> {
+    let lines: Vec<str> = []
+    if t.speedup != 1 {
+        lines.push("WARNING: THIS IS A TEST. HEREABOUTS_TEST_SPEEDUP makes time pass ${t.speedup} times faster, so servers count as offline much too early. Remove it")
+    }
+    if t.offset_s != 0 {
+        lines.push("WARNING: THIS IS A TEST. HEREABOUTS_TEST_CLOCK_OFFSET makes the clock wrong by ${t.offset_s} seconds. Remove it")
+    }
+    lines
+}
+
+/// How long a loop really pauses that is to pause this long.
+fn TestTime.pause_ms(t: TestTime, ms: i64) -> i64 {
+    if t.speedup == 1 { return ms }
+    std.num.max(ms / t.speedup.to_i64(), std.num.min(ms, SHORTEST_PAUSE_MS))
+}
+
+/// How long to really wait for a moment that is this far away on the clock. Rounded up, because
+/// whoever wakes too early finds that nothing is due.
+fn TestTime.wait_ns(t: TestTime, ns: u64) -> u64 {
+    if t.speedup == 1 { return ns }
+    ns / t.speedup + (if ns % t.speedup > 0 { 1 } else { 0 })
+}
+
+/// The clock of the program. `began` is a moment on the clock under it, from which on time passes
+/// faster. The time of day passes as always, because it is never compared with an age (spec §3.3).
+layer Clock(t: TestTime, began: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { began + (std.sys.Clock.now() - began) * t.speedup }
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: std.sys.Clock.wall().ns + t.offset_s * 1_000_000_000 }
+    }
+    ..
+}

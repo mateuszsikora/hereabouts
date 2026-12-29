@@ -114,3 +114,11 @@ test "a bad address in PEERS" {
             == "PEERS has $peer, which $problem: write the addresses of other dashboards, separated by commas, for example PEERS=http://dashboard.server-b.example.lan"
     }
 }
+
+test "the time of the tests is the real one unless somebody changes it" {
+    assert check(Variables { virtual_host: HOST })?.time == hereabouts.test_time.TestTime {}
+    let config = check(Variables { virtual_host: HOST, test_speedup: " 60 ", test_clock_offset: "-86400" })?
+    assert config.time == hereabouts.test_time.TestTime { speedup: 60, offset_s: -86_400 }
+    assert message(Variables { virtual_host: HOST, test_speedup: "fast" }).starts_with("HEREABOUTS_TEST_SPEEDUP is fast: ")
+    assert message(Variables { virtual_host: HOST, test_clock_offset: "x" }).starts_with("HEREABOUTS_TEST_CLOCK_OFFSET is x: ")
+}

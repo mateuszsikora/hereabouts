@@ -13,6 +13,8 @@ struct Pace {
     /// The pause after a break. It doubles with every attempt that fails, up to the longest one.
     first_pause_ms: i64 = 1000,
     longest_pause_ms: i64 = 30_000,
+    /// Shortens the pauses above in tests with containers.
+    time: hereabouts.test_time.TestTime = hereabouts.test_time.TestTime {},
 }
 
 /// How long to wait before the next attempt, after this many that failed in a row.
