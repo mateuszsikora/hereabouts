@@ -201,6 +201,51 @@ test("a new list keeps the focus on the same link", async () => {
   assert.ok(page.servers.contains(activeElement));
 });
 
+test("a new list keeps the focus on the same server when another one has the same link", async () => {
+  const page = open();
+  const twin = (digit) => ({
+    id: digit.repeat(32), name: "raspberrypi", url: "http://dash.example.lan", self: false, status: "available",
+    last_seen_seconds: 0, services: [{ name: "notes", urls: ["http://notes.example.lan"], state: "running" }],
+  });
+  const update = async (servers) => {
+    await page.wait(10000);
+    await page.answer(JSON.stringify({ servers, warnings: [] }));
+  };
+  const place = () => page.servers.children.findIndex((section) => section.contains(page.document.activeElement));
+  for (const link of [0, 1]) {
+    await update([twin("a"), twin("b")]);
+    page.servers.children[1].querySelectorAll("a")[link].focus();
+    await update([twin("0"), twin("a"), twin("b")]);
+    assert.equal(place(), 2);
+    assert.equal(page.document.activeElement, page.servers.children[2].querySelectorAll("a")[link]);
+    // It is gone, and the same link is still somewhere.
+    await update([twin("0"), twin("a")]);
+    assert.equal(place(), 0);
+  }
+});
+
+test("a server appears, dies and comes back without a reload", async () => {
+  const page = open();
+  const data = JSON.parse(ANSWER);
+  const all = data.servers;
+  const other = all.at(-2);
+  const step = async (servers) => {
+    await page.wait(10000);
+    await page.answer(JSON.stringify({ servers, warnings: [] }));
+    return page.servers.childNodes.find((section) => section.getAttribute("data-id") === other.id);
+  };
+  const alive = { ...other, status: "available", last_seen_seconds: 3, services: other.services.map((one) => ({ ...one, state: "running" })) };
+  assert.equal(await step([all[0]]), undefined);
+  assert.equal((await step([all[0], alive])).getAttribute("data-status"), "available");
+  const dead = await step([all[0], other]);
+  assert.equal(dead.getAttribute("data-status"), "dead");
+  assert.match(dead.textContent, /offline, last seen 2 h ago.*unknown/);
+  assert.equal(dead.querySelectorAll("a").length, 2);
+  const back = await step([all[0], alive]);
+  assert.equal(back.getAttribute("data-status"), "available");
+  assert.doesNotMatch(back.textContent, /offline|unknown/);
+});
+
 test("it stops while the tab is hidden and asks at once when it is shown again", async () => {
   const page = open();
   await page.show(false);
@@ -301,7 +346,7 @@ test("stations filter by server, survive reordering and reset when a server disa
   assert.equal(page.servers.children[0].hidden, true);
   assert.equal(page.problems.textContent, "1");
   page.issues.onclick();
-  assert.equal(page.empty.textContent, "No services on " + other.name + " need attention.");
+  assert.equal(page.empty.textContent, "No services on " + other.name + " " + other.distinction + " need attention.");
   page.issues.onclick();
   page.search.value = "albums";
   page.search.oninput();
@@ -325,6 +370,19 @@ test("stations filter by server, survive reordering and reset when a server disa
   assert.equal(visible[0].getAttribute("data-state"), "stopped");
   page.all.onclick();
   assert.ok(page.servers.children.every((section) => !section.hidden));
+});
+
+test("two servers with one name and one address have a station each", async () => {
+  const page = open();
+  const twin = (digit) => ({
+    id: digit.repeat(32), name: "raspberrypi", distinction: `dash.example.lan, ID ${digit.repeat(8)}`, url: "http://dash.example.lan",
+    self: false, status: "available", last_seen_seconds: 0, truncated: false, services: [{ name: "notes", urls: [], state: "running" }],
+  });
+  page.refresh.onclick();
+  await page.answer(JSON.stringify({ servers: [twin("a"), twin("b")], warnings: [] }));
+  assert.equal(page.stations.children[1].children[1].textContent, "dash.example.lan, ID bbbbbbbb · 1 service");
+  page.stations.children[1].onclick();
+  assert.deepEqual(page.servers.children.map((section) => section.hidden), [true, false]);
 });
 
 test("state search matches prefixes, while names and addresses match substrings", async () => {

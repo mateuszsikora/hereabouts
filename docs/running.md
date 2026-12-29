@@ -33,7 +33,7 @@ docker run --detach --name hereabouts --restart unless-stopped \
 - `VIRTUAL_PORT` is not needed: the image exposes one port, 8080.
 - The other variables, such as `SERVER_NAME` and `DEFAULT_SCHEME`, are in the table of spec §8.1.
 
-Open the address. The page shows the services of this server: the containers with a `VIRTUAL_HOST` or `VIRTUAL_HOST_MULTIPORTS`, except the dashboard itself and those with the label `hereabouts.hide=true` (spec §2.1). A container whose `VIRTUAL_HOST_MULTIPORTS` cannot be read is missing too, and the log names it.
+Open the address. The page shows the services of every server that the dashboard knows, at first only of this one: the containers with a `VIRTUAL_HOST` or `VIRTUAL_HOST_MULTIPORTS`, except the dashboard itself and those with the label `hereabouts.hide=true` (spec §2.1). A container whose `VIRTUAL_HOST_MULTIPORTS` cannot be read is missing too, and the log names it.
 
 When the page does not come, `docker logs hereabouts` says what is wrong with the configuration.
 
@@ -55,13 +55,15 @@ The dashboard keeps its ID and the addresses of other dashboards in `/data/state
 
 ## Connect it to other dashboards
 
-`PEERS` has the addresses of other dashboards, separated by commas:
+Type the address of another dashboard into the form below the list. It is asked at once, the page says what came of it, and an address that works is kept in `/data/state.json`. The form needs the `Origin` header of the browser, so nothing in front of the dashboard may set `Referrer-Policy: no-referrer`.
+
+Instead of the form, or in addition to it, `PEERS` has the addresses of other dashboards, separated by commas:
 
 ```sh
 -e PEERS=http://dashboard.server-b.example.lan,http://dashboard.server-c.example.lan
 ```
 
-- One address is enough. The dashboards tell each other about the rest, and it is also enough when only one of two servers names the other.
+- One address is enough. The dashboards tell each other about the rest, and it is also enough when only one of two servers knows the address of the other.
 - The same `PEERS` may be used on all servers. A dashboard recognises its own address and skips it.
 - The names have to be known inside the container. `.local` names do not work, and sometimes the container needs `--dns`.
 - The log has a line when a dashboard answers for the first time, when it stops and when it comes back.
@@ -72,7 +74,7 @@ The dashboard keeps its ID and the addresses of other dashboards in `/data/state
 docker exec hereabouts /hereabouts forget dashboard.server-b.example.lan
 ```
 
-This removes the address of another dashboard that was added in the page. The page cannot add one yet (#12). For an address from `PEERS`, change `PEERS` instead. One that came from another server disappears by itself, 7 days after that server was last heard of.
+This removes the address of another dashboard that was added in the page. For an address from `PEERS`, change `PEERS` instead. One that came from another server disappears by itself, 7 days after that server was last heard of.
 
 ## What it knows about other servers
 
@@ -80,7 +82,7 @@ This removes the address of another dashboard that was added in the page. The pa
 docker exec hereabouts /hereabouts debug
 ```
 
-This prints the ID and the address of the dashboard, every server it has heard of, and every address it sends to with the last outcome. An address is "not tried yet" when the dashboard has a better one for the same server. The page shows only its own server so far (#12).
+This prints the ID and the address of the dashboard, every server it has heard of, and every address it sends to with the last outcome. An address is "not tried yet" when the dashboard has a better one for the same server.
 
 The same list as other dashboards get it, from any machine in the network:
 

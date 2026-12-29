@@ -32,10 +32,11 @@ fn Design.about(design: Design) -> str {
     }
 }
 
-fn Design.page(design: Design, shown: Servers, chosen: Choice) -> html.Html {
+/// `added` is what came of the form when the visitor has just sent it.
+fn Design.page(design: Design, shown: Servers, chosen: Choice, added: Option<Adding> = .None) -> html.Html {
     match design {
-        .Archipelago => archipelago.page(shown, chosen),
-        .Highlands => highlands.page(shown, chosen),
+        .Archipelago => archipelago.page(shown, chosen, added),
+        .Highlands => highlands.page(shown, chosen, added),
     }
 }
 

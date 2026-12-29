@@ -22,15 +22,16 @@ function stations(sections) {
   const nav = byId("stations");
   const buttons = sections.map((section) => {
     const heading = section.querySelectorAll("h2")[0];
-    const link = heading.querySelectorAll("a")[0];
     const name = heading.firstChild.textContent;
-    const key = JSON.stringify([name, link?.getAttribute("href")]);
+    const key = section.getAttribute("data-id");
     const status = section.getAttribute("data-status");
     const here = section.getAttribute("data-self") === "true";
     const count = section.querySelectorAll("li").length;
     const size = section.querySelectorAll("ul").length || section.querySelectorAll("p").length
       ? count + (count === 1 ? " service" : " services") : "Waiting for Docker";
     const note = element("span", {});
+    const distinction = distinctionIn(section);
+    if (distinction) note.append(`${distinction} · `);
     if (here) note.append(element("span", { class: "location" }, "You are here · "));
     note.append(here ? size : heading.querySelectorAll("span")[0]?.textContent ?? size);
     const button = element("button", {
@@ -52,6 +53,11 @@ function stations(sections) {
   }
 }
 
+// What tells the server of this section from another one with the same name.
+function distinctionIn(section) {
+  return section.querySelectorAll("h2")[0].querySelectorAll("small")[0]?.textContent;
+}
+
 function filterServices(sections = Array.from(byId("servers").children)) {
   const query = search.value.trim().toLowerCase();
   let scope = "";
@@ -62,7 +68,7 @@ function filterServices(sections = Array.from(byId("servers").children)) {
     const button = byId("stations").children[index];
     const current = button.getAttribute("data-key") === selected;
     button.setAttribute("aria-pressed", current);
-    if (current) scope = " on " + button.querySelectorAll("strong")[0].textContent;
+    if (current) scope = " on " + [button.querySelectorAll("strong")[0].textContent, distinctionIn(section)].filter(Boolean).join(" ");
     const included = !selected || current;
     let visible = 0;
     for (const item of section.querySelectorAll("li")) {
@@ -179,18 +185,23 @@ function replace(place, children) {
   if (next.isEqualNode(place)) return;
   const active = document.activeElement;
   const focused = place.contains(active) ? active.getAttribute("href") : null;
+  const idOf = (section) => section.getAttribute("data-id");
+  const server = Array.from(place.children).filter((section) => section.contains(active)).map(idOf)[0];
   place.replaceChildren(...children);
   if (focused === null) return;
-  const links = Array.from(place.querySelectorAll("a"));
+  // Two servers can have the same link, so the one that had the focus comes first.
+  const same = Array.from(place.children).filter((section) => idOf(section) === server);
+  const links = [...same, place].flatMap((part) => Array.from(part.querySelectorAll("a")));
   const again = links.find((link) => link.getAttribute("href") === focused);
   if (again) again.focus({ preventScroll: true });
 }
 
 function serverElement(server) {
   const heading = element("h2", {}, isLink(server.url) ? element("a", { href: server.url }, server.name) : server.name);
+  if (server.distinction) heading.append(" ", element("small", {}, server.distinction));
   const note = noteOf(server);
   if (note) heading.append(" ", element("span", {}, note));
-  const section = element("section", { "data-status": server.status, "data-self": server.self === true }, heading);
+  const section = element("section", { "data-id": server.id, "data-status": server.status, "data-self": server.self === true }, heading);
   if (server.services) section.append(servicesElement(server.services));
   if (server.truncated) section.append(element("p", {}, TRUNCATED));
   return section;

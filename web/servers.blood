@@ -29,7 +29,10 @@ struct Servers {
 
 @derive(Eq, Show, std.Json)
 struct Server {
+    id: str,
     name: str,
+    /// What tells it from another server with the same name. Left out when there is none.
+    @std.Json(omit_empty: true) distinction: Option<str> = .None,
     url: str,
     /// This is the server that answers.
     @std.Json(rename: "self") is_self: bool,
@@ -49,7 +52,40 @@ fn too_many(left_out: u64) -> str {
     "This server has too many services. The list here is complete, but the pages of other servers leave out the end of the alphabet. Services missing there: $left_out. Hide containers that nobody needs with the label hereabouts.hide=true; they disappear here too."
 }
 
-fn servers(own: Own) -> Servers {
+/// The warnings of spec §7.2 that other servers are the reason for, each one with what to do about it.
+priv fn text_of(warning: hereabouts.exchange.Warning, shown: Vec<Server>) -> str {
+    match warning {
+        .SharedAddress { url, ids } => {
+            let names = [
+                "${one.name} (ID ${start_of(one.id)})" for one in shown if ids.contains(one.id)
+            ]
+            "Several dashboards run with the address $url: ${std.text.join(names, ", ")}. Each one needs an address of its own. Change VIRTUAL_HOST or SERVER_URL on all but one of them and create their containers again."
+        },
+        .TakenId { url, .. } => "Another server, with the address $url, had the ID of this one, for example because its disk is a copy. This server has a new ID now. Make sure that every dashboard has a volume and an address of its own, then restart the container of this one: the warning stays until then.",
+    }
+}
+
+/// The data of the page, from what this server knows about itself and about the network. `now` is the
+/// monotonic clock, in nanoseconds, as in `Registry`.
+fn servers(own: Own, registry: hereabouts.exchange.Registry, now: u64) -> Servers {
+    let known = registry.view(now)
+    // Our own entry in the network has the settled list, and our page shows the current one (spec §2.8).
+    let all: Vec<Server> = [Server {
+        id: registry.own_id.clone(), name: own.name.clone(), url: own.url.clone(), is_self: true, services: own.lists.current.clone(),
+    }]
+    for one in known.servers {
+        if one.is_self { continue }
+        all.push(Server {
+            id: one.id.clone(), name: one.name.clone(), url: one.url.clone(), is_self: false, status: word_of(one.status),
+            last_seen_seconds: one.last_seen_seconds, truncated: one.truncated, services: one.services.clone(),
+        })
+    }
+    all.sort_by { (a: Server, b: Server) -> std.Ordering =>
+        let order = hereabouts.docker.compare_names(a.name, b.name)
+        if order == .Equal { a.id.cmp(b.id) } else { order }
+    }
+    tell_apart(mut all)
+
     let warnings: Vec<str> = []
     if own.lists.current.is_none() {
         warnings.push(NO_LIST.clone())
@@ -58,8 +94,33 @@ fn servers(own: Own) -> Servers {
     }
     if own.left_out > 0 { warnings.push(too_many(own.left_out)) }
     if own.unsaved { warnings.push(UNSAVED.clone()) }
-    Servers {
-        servers: [Server { name: own.name.clone(), url: own.url.clone(), is_self: true, services: own.lists.current.clone() }],
-        warnings,
+    for one in known.warnings { warnings.push(text_of(one, all)) }
+    Servers { servers: all, warnings }
+}
+
+priv fn word_of(status: hereabouts.exchange.Status) -> str {
+    match status { .Available => "available", .Stale => "stale", .Dead => "dead" }
+}
+
+/// Servers with one name get the host of their address next to it (spec §7.1), and the start of the ID
+/// too when even the address is the same.
+priv fn tell_apart(mut all: Vec<Server>) {
+    let names: Map<str, u64> = Map.new()
+    let places: Map<(str, str), u64> = Map.new()
+    for one in all {
+        names.insert(one.name.clone(), (names.get_cloned(one.name) ?? 0) + 1)
+        let place = (one.name.clone(), one.url.clone())
+        let seen = places.get_cloned(place) ?? 0
+        places.insert(move place, seen + 1)
+    }
+    for i in 0..all.len() {
+        let (name, url) = (all[i].name.clone(), all[i].url.clone())
+        if (names.get_cloned(name) ?? 0) < 2 { continue }
+        let host = without_scheme(url)
+        let is_shared = (places.get_cloned((name, url)) ?? 0) > 1
+        all[i].distinction = .Some(if is_shared { "$host, ID ${start_of(all[i].id)}" } else { host })
     }
 }
+
+/// Enough of an ID to find it in `hereabouts debug`.
+priv fn start_of(id: str) -> str { if id.len() > 8 { id[0..8].clone() } else { id.clone() } }

@@ -30,6 +30,7 @@ const SETTINGS_SAVED: u32 = 3
 const SETTINGS_SCRIPT: u32 = 4
 const DESIGN_FILE: u32 = 5
 const EXCHANGE: u32 = 6
+const ADDRESS_ADDED: u32 = 7
 
 /// Limits for every request (spec §4.4). A message is the largest one that anybody may send here.
 /// `idle_ms` is for a whole request, and bytes that arrive do not extend it.
@@ -51,6 +52,7 @@ layer Routes.Memory(
         b.add(.Get, "/settings.js", SETTINGS_SCRIPT)?
         b.add(.Get, "/designs/{design}/{file}", DESIGN_FILE)?
         b.add(.Post, exchange.PATH, EXCHANGE)?
+        b.add(.Post, web.PEERS, ADDRESS_ADDED, http.RoutePolicy { body_plan: .Worker { max_bytes: .Some(web.MAX_FORM_BYTES) } })?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -59,15 +61,38 @@ layer Routes.Memory(
             PAGE => {
                 // `HEAD` comes from programs that only look whether somebody answers.
                 if req.method() is .Get { sender.page_opened() }
-                web.page_response(shown(own, kept), web.choice_of(req))
+                web.page_response(shown(own, kept, network), web.choice_of(req), web.adding_sent(req))
             },
-            SERVERS => web.servers_response(shown(own, kept)),
+            SERVERS => web.servers_response(shown(own, kept, network)),
             SETTINGS_SAVED => web.settings_response(web.choice_sent(req)),
             SETTINGS_SCRIPT => web.script_response(web.SETTINGS),
             DESIGN_FILE => design_file(req.param(0) ?? "", req.param(1) ?? ""),
             EXCHANGE => exchange.answer_message(network, sender, req.header("Content-Type"), req.body_bytes()),
+            // `Routes.Waiting` has this one. Waiting here would stop everybody.
+            ADDRESS_ADDED => http.Response.status(503),
             _ => http.Response.text(200, "ok"),
         }
+    }
+}
+
+/// What a worker needs. It has handles of its own, because it runs next to the poll loop.
+struct Waiting { kept: store.Store, network: Shared<Mutex<exchange.Network>>, sender: exchange.Sender }
+
+fn release_waiting(move all: Waiting) {
+    let Waiting { kept, network, sender } = move all
+    kept.release()
+    network.release_mutex()
+    sender.release()
+}
+
+/// The route that waits for another server. Its handler runs on the workers (PLAN §4.1).
+layer Routes.Waiting(move all: Waiting): http.WorkerHandler
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+{
+    defer release_waiting(move all)
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(web.add_address(req, all.kept, all.network, all.sender))
     }
 }
 
@@ -77,10 +102,13 @@ fn design_file(id: str, file: str) -> http.Response {
 }
 
 /// Copies under the lock and renders outside it, so that a slow client never holds it (PLAN §4.3).
-fn shown(own: view Shared<Mutex<web.Own>>, kept: view store.Store) -> web.Servers {
+fn shown(own: view Shared<Mutex<web.Own>>, kept: view store.Store, network: view Shared<Mutex<exchange.Network>>) -> web.Servers
+    needs { std.sys.Clock }
+{
     let known = own.with_mutex { mut now => now.clone() }
     known.unsaved = kept.is_unsaved()
-    web.servers(known)
+    let now = std.sys.Clock.now()
+    network.with_mutex { mut n => web.servers(known, n.registry, now) }
 }
 
 /// Writes one event as one line to standard error.
@@ -494,8 +522,7 @@ pub fn main() -> u8 {
             provide {
                 Routes.Memory(own, kept, network, sender), http.Exchange.FromApp,
                 http.DnsLookup, http.ClientFetch(PLAIN_HTTP),
-                // No route needs a worker yet, so nothing handles one.
-                http.WorkerHandler.None, http.WorkerLane.FromPool(pool),
+                Routes.Waiting(Waiting { kept: kept.share(), network: network.share(), sender: sender.share() }), http.WorkerLane.FromPool(pool),
                 http.SseHub.None, http.Ticker.None, http.PipeLane.None,
             } {
                 scope {

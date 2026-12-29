@@ -1,6 +1,7 @@
 {
   "servers": [
     {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "name": "server-a",
       "url": "http://dashboard.server-a.example.lan",
       "self": true,
@@ -15,7 +16,9 @@
       ]
     },
     {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "name": "<img src=x onerror=alert(1)>",
+      "distinction": "\"><b>",
       "url": "javascript:alert(1)",
       "self": false,
       "status": "available",
@@ -24,7 +27,9 @@
       "services": []
     },
     {
+      "id": "cccccccccccccccccccccccccccccccc",
       "name": "server-c",
+      "distinction": "dashboard.server-c.example.lan",
       "url": "http://dashboard.server-c.example.lan",
       "self": false,
       "status": "available",
@@ -32,6 +37,7 @@
       "truncated": false
     },
     {
+      "id": "dddddddddddddddddddddddddddddddd",
       "name": "server-d",
       "url": "http://dashboard.server-d.example.lan",
       "self": false,
@@ -43,6 +49,7 @@
       ]
     },
     {
+      "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "name": "server-e",
       "url": "http://dashboard.server-e.example.lan",
       "self": false,
@@ -54,6 +61,7 @@
       ]
     },
     {
+      "id": "ffffffffffffffffffffffffffffffff",
       "name": "server-f",
       "url": "http://dashboard.server-f.example.lan",
       "self": false,

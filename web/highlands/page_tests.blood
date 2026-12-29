@@ -6,7 +6,7 @@ fn fixture() -> hereabouts.web.Servers needs { std.sys.Fs } fails { std.sys.IoEr
 
 /// The page of a server that knows this.
 fn page_of(services: Option<Vec<hereabouts.docker.Service>>, docker_away: bool) -> str {
-    page(hereabouts.web.servers(hereabouts.web.own(services, docker_away)), hereabouts.web.Choice { design: .Highlands }).into_str()
+    page(hereabouts.web.alone(hereabouts.web.own(services, docker_away)), hereabouts.web.Choice { design: .Highlands }).into_str()
 }
 
 test "the HTML is the one that the script builds" {
@@ -65,4 +65,10 @@ test "the script is careful, and says the same as the page" {
     for bad in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "DOMParser", "createContextualFragment"] {
         assert !SCRIPT.contains(bad)
     }
+}
+
+test "the message of the form is above the landscape, which grows with the number of servers" {
+    let shown = hereabouts.web.alone(hereabouts.web.own(.Some([]), false))
+    let html = page(shown, hereabouts.web.Choice {}, .Some(.Added)).into_str()
+    assert html.split("<div class=\"sky\">")[0].contains("id=\"added\"")
 }
