@@ -26,7 +26,9 @@ fn send_with(kept: store.Store, own: web.Own, request: http.ClientRequest) -> ht
     defer shared.release_mutex()
     let network = Shared.new_mutex(exchange.Network.new(kept.state().id, own.url, 0))
     defer network.release_mutex()
-    provide { Routes.Memory(shared, kept, network), http.Call.Loopback } { http.Call.execute(request)? }
+    let sender = exchange.Sender.new(0)
+    defer sender.release()
+    provide { Routes.Memory(shared, kept, network, sender), http.Call.Loopback } { http.Call.execute(request)? }
 }
 
 fn get(path: str) -> http.ClientResponse
@@ -331,6 +333,8 @@ fn while_following(
     defer own.release_mutex()
     let network = Shared.new_mutex(exchange.Network.new("a".repeat(32), settings.url, 0))
     defer network.release_mutex()
+    let sender = exchange.Sender.new(0)
+    defer sender.release()
     let stage = Shared.new_mutex(docker.Stage { replies: replies.clone() })
     defer stage.release_mutex()
     let dir = docker.socket_dir()?
@@ -345,7 +349,7 @@ fn while_following(
             defer playing.cancel()
             let following = fork { follow_docker(socket, limits, pace, settings, own)? }
             defer following.cancel()
-            let settling = fork { settle_lists(own, network, 5)? }
+            let settling = fork { settle_lists(own, network, sender, 5)? }
             defer settling.cancel()
             body(own, stage)?
         }
@@ -733,8 +737,6 @@ fn health_of(reply: str, limit_ms: u64) -> (bool, str)
     }
 }
 
-const PLAIN_HTTP: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-
 test "healthcheck says whether the server answers with 200" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
         assert health_of("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", HEALTHCHECK_MS)? == (true, "")
@@ -784,7 +786,7 @@ fn numbered(count: u64) -> Vec<docker.Service> {
 }
 
 /// Runs `body` next to a dashboard with these services, which listens on a port of its own with the
-/// routes, the limits and the publishing of the program.
+/// routes, the limits and the publishing of the program. It sends nothing by itself.
 @inline
 fn while_serving(
     digit: str,
@@ -798,27 +800,86 @@ fn while_serving(
     let url = "http://127.0.0.1:$port"
     let kept = store.in_memory(false)
     defer kept.release()
-    let own = Shared.new_mutex(web.Own { name: "server-$digit", url: url.clone(), lists: docker.Lists { current: .Some(services.clone()), settled: .Some(services.clone()) } })
+    let own = Shared.new_mutex(serving_own(digit, url, services))
     defer own.release_mutex()
     let network = Shared.new_mutex(exchange.Network.new(digit.repeat(32), url, std.sys.Clock.now()))
     defer network.release_mutex()
-    publish(own.with_mutex { mut own => own.clone() }, own, network)
+    let sender = exchange.Sender.new(std.sys.Clock.now())
+    defer sender.release()
+    let _ = publish(own.with_mutex { mut own => own.clone() }, own, network)
     scope {
-        let serving = fork { serve_on(port, own, kept, network) ?? () }
+        let serving = fork { serve_on(port, own, kept, network, sender) ?? () }
         defer serving.cancel()
         assert answers(port)?
         body(network, own, url)?
     }
 }
 
-fn serve_on(port: u16, own: view Shared<Mutex<web.Own>>, kept: view store.Store, network: view Shared<Mutex<exchange.Network>>)
+fn serving_own(digit: str, url: str, services: Vec<docker.Service>) -> web.Own {
+    web.Own {
+        name: "server-$digit", url: url.clone(),
+        lists: docker.Lists { current: .Some(services.clone()), settled: .Some(services.clone()) },
+    }
+}
+
+/// The same with everything that sends and settles, for a dashboard with these `PEERS`.
+@inline
+fn while_exchanging(
+    digit: str,
+    port: u16,
+    peers: Vec<str>,
+    body: |view Shared<Mutex<exchange.Network>>, view Shared<Mutex<web.Own>>| -> () fails E,
+)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Client }
+    fails { std.sys.IoError, std.tasks.Cancelled, E }
+{
+    let url = "http://127.0.0.1:$port"
+    let kept = store.in_memory(false)
+    defer kept.release()
+    let own = Shared.new_mutex(serving_own(digit, url, numbered(1)))
+    defer own.release_mutex()
+    let network = Shared.new_mutex(exchange.Network.new(digit.repeat(32), url, std.sys.Clock.now()))
+    defer network.release_mutex()
+    let sender = exchange.Sender.new(std.sys.Clock.now())
+    defer sender.release()
+    scope {
+        let serving = fork { serve_on(port, own, kept, network, sender) ?? () }
+        defer serving.cancel()
+        assert answers(port)?
+        let settling = fork { settle_lists(own, network, sender, 5)? }
+        defer settling.cancel()
+        let sending = fork { keep_sending(peers, kept, network, sender)? }
+        defer sending.cancel()
+        body(network, own)?
+    }
+}
+
+/// Whether this dashboard knows these servers within so many milliseconds.
+fn soon_knows(network: view Shared<Mutex<exchange.Network>>, expected: Vec<str>, limit_ms: u64) -> bool
+    needs { std.sys.Clock, std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < limit_ms {
+        if known_to(network) == expected { return true }
+        std.tasks.sleep(std.time.millis(5))?
+    }
+    false
+}
+
+fn serve_on(
+    port: u16,
+    own: view Shared<Mutex<web.Own>>,
+    kept: view store.Store,
+    network: view Shared<Mutex<exchange.Network>>,
+    sender: view exchange.Sender,
+)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict }
 {
     let (server, handle) = http.BoundServer.bind(http.ServerConfig { port, config: LIMITS })?
     defer handle.release()
     provide {
-        Routes.Memory(own, kept, network), http.Exchange.FromApp,
+        Routes.Memory(own, kept, network, sender), http.Exchange.FromApp,
         http.WorkerHandler.None, http.WorkerLane.None, http.SseHub.None, http.Ticker.None, http.PipeLane.None,
     } { server.run()? }
 }
@@ -909,6 +970,65 @@ test "1000 services on one server: it stays available, and both pages say so" {
     }
 }
 
+test "three dashboards in a chain know each other by themselves, and a change is everywhere within a second" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        provide { std.sys.Stdio.Capture } {
+            let (port_a, port_b, port_c) = (unused_port()?, unused_port()?, unused_port()?)
+            // From the end, so that everybody finds the next one.
+            while_exchanging("c", port_c, []) { c, own_c =>
+                while_exchanging("b", port_b, ["http://127.0.0.1:$port_c"]) { b, _ =>
+                    while_exchanging("a", port_a, ["http://127.0.0.1:$port_b", "http://127.0.0.1:$port_a"]) { a, own_a =>
+                        let all: Vec<str> = ["server-a 1", "server-b 1", "server-c 1"]
+                        for one in [soon_knows(a, all, 5000)?, soon_knows(b, all, 5000)?, soon_knows(c, all, 5000)?] { assert one }
+                        // c, which has no `PEERS`, tells both.
+                        own_c.with_mutex { mut own => { own.lists.settled = .Some(numbered(2)) } }
+                        let then: Vec<str> = ["server-a 1", "server-b 1", "server-c 2"]
+                        assert soon_knows(a, then, 1000)? && soon_knows(b, then, 1000)?
+                        own_a.with_mutex { mut own => { own.lists.settled = .Some([]) } }
+                        let last: Vec<str> = ["server-a 0", "server-b 1", "server-c 2"]
+                        assert soon_knows(b, last, 1000)? && soon_knows(c, last, 1000)?
+                        // Here and not at the end, when the first one is gone and the others still send. And
+                        // nothing about our own address, which a has in its `PEERS`.
+                        let log = std.sys.Stdio.Capture.stderr_text()?
+                        assert !log.contains("cannot") && log.lines().len() <= 6
+                    }?
+                }?
+            }?
+        }
+    }
+}
+
+/// Whether there is something to send now. The start is over after this.
+fn has_round(sender: view exchange.Sender) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    try {
+        with_timeout(std.time.millis(50)) { let _ = sender.next_round()? }
+        true
+    } catch { std.tasks.Timeout => false, std.tasks.Cancelled => false }
+}
+
+test "only an opened page sends, not the API behind it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kept = store.in_memory(false)
+        defer kept.release()
+        let shared = Shared.new_mutex(new_own())
+        defer shared.release_mutex()
+        let network = Shared.new_mutex(exchange.Network.new(kept.state().id, new_own().url, 0))
+        defer network.release_mutex()
+        let sender = exchange.Sender.new(std.sys.Clock.now())
+        defer sender.release()
+        assert has_round(sender) && !has_round(sender)
+        provide { Routes.Memory(shared, kept, network, sender), http.Call.Loopback } {
+            for path in ["/api/v1/servers", "/healthz", "/settings", "/settings.js"] {
+                assert http.Call.execute(http.ClientRequest.get("http://local$path"))?.status < 400
+            }
+            assert http.Call.execute(http.ClientRequest.head("http://local/"))?.status == 200
+            assert !has_round(sender)
+            for _ in 0..100 { assert http.Call.execute(http.ClientRequest.get("http://local/"))?.status == 200 }
+            assert has_round(sender) && !has_round(sender)
+        }
+    }
+}
+
 /// A message of exactly this many bytes, with an entry that is too large in it.
 fn message_of(bytes: u64) -> str {
     let frame = exchange.write_message(exchange.Message { from: "c".repeat(32), servers: ["\"\""] })
@@ -979,7 +1099,7 @@ test "our own entry follows the settled list, and is not there while nobody know
             (docker.Lists { current: .Some(numbered(2)), settled: .Some(numbered(1)) }, ["dash.example.lan 1"]),
         ]
         for (lists, expected) in states {
-            publish(web.Own { lists: lists.clone(), ..own_without_list() }, own, network)
+            let _ = publish(web.Own { lists: lists.clone(), ..own_without_list() }, own, network)
             assert known_to(network) == expected
         }
     }
@@ -995,13 +1115,13 @@ test "our own entry waits for the first answer about the name" {
             defer own.release_mutex()
             let network = Shared.new_mutex(exchange.Network.new("a".repeat(32), "http://dash.example.lan", std.sys.Clock.now()))
             defer network.release_mutex()
-            publish(own.with_mutex { mut own => own.clone() }, own, network)
+            let _ = publish(own.with_mutex { mut own => own.clone() }, own, network)
             assert known_to(network).is_empty()
             provide { std.sys.Stdio.Capture } {
                 let logged = Logged {}
                 docker.with_docker([info]) { socket => { let _ = read_name(socket, docker.Limits {}, own, mut logged)? } }?
             }
-            publish(own.with_mutex { mut own => own.clone() }, own, network)
+            let _ = publish(own.with_mutex { mut own => own.clone() }, own, network)
             assert known_to(network) == [expected.clone()]
         }
     }
@@ -1030,7 +1150,7 @@ test "every new ID after a conflict is stored and logged once" {
             let network = Shared.new_mutex(exchange.Network.new(ids[0], new_own().url, 0))
             defer network.release_mutex()
             scope {
-                let keeping = fork { keep_new_id(kept, network, 5)? }
+                let keeping = fork { keep_what_is_known(kept, network, 5)? }
                 defer keeping.cancel()
                 for at in 1..3 {
                     network.with_mutex { mut n => { n.registry.own_id = ids[at].clone() } }
@@ -1042,6 +1162,88 @@ test "every new ID after a conflict is stored and logged once" {
             for at in 0..2 {
                 assert log[at].starts_with("error: ") && log[at].contains(ids[at]) && log[at].contains(ids[at + 1])
             }
+        }
+    }
+}
+
+/// An entry of another server.
+fn entry_of(digit: str, url: str, time: u64) -> str { "{\"id\":\"${digit.repeat(32)}\",\"time\":$time,\"url\":\"$url\"}" }
+
+test "the addresses of other servers are kept, and go after 7 days without a sign of life" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("state.json")?
+        let (b, c) = ("http://dash-b.example.lan", "http://dash-c.example.lan")
+        provide { std.sys.Stdio.Capture } {
+            for start in 0..2 {
+                let .Some(kept) = open_store(path) else { assert false; return }
+                defer kept.release()
+                let network = Shared.new_mutex(exchange.Network.new(kept.state().id, new_own().url, std.sys.Clock.now()))
+                defer network.release_mutex()
+                scope {
+                    let keeping = fork { keep_what_is_known(kept, network, 5)? }
+                    defer keeping.cancel()
+                    if start == 0 {
+                        let raws: Vec<str> = [entry_of("b", b, 1), entry_of("c", c, 1), entry_of("d", new_own().url, 1)]
+                        let now = std.sys.Clock.now()
+                        network.with_mutex { mut n => {
+                            let _ = n.receive(exchange.decode_all(raws), exchange.Arrival { spare_id: "e".repeat(32), wall_ms: 0, now })
+                        } }
+                        assert file_gets(path, b)? && file_gets(path, c)?
+                        assert !std.sys.Fs.read_text(path)?.contains(new_own().url)
+                    } else {
+                        // After the restart nobody has an entry, and the 7 days begin again.
+                        assert kept.state().learned.len() == 2
+                        std.sys.Clock.Test.advance(std.time.millis(7 * 24 * 3_600_000))
+                        assert file_gets(path, "\"learned\":[]")?
+                    }
+                }
+            }
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    } }
+}
+
+/// Whether the log has this text within 5 seconds.
+fn logs(text: str) -> bool needs { std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.Malformed, std.tasks.Cancelled } {
+    for _ in 0..500 {
+        if std.sys.Stdio.Capture.stderr_text()?.contains(text) { return true }
+        std.tasks.sleep(std.time.millis(10))?
+    }
+    false
+}
+
+test "the log says once that the addresses cannot be written" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("state.json")?
+        provide { std.sys.Stdio.Capture } {
+            let .Some(kept) = open_store(path) else { assert false; return }
+            defer kept.release()
+            // Nothing can be renamed over a directory.
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.make_dir_all(path)?
+            let network = Shared.new_mutex(exchange.Network.new(kept.state().id, new_own().url, std.sys.Clock.now()))
+            defer network.release_mutex()
+            let now = std.sys.Clock.now()
+            network.with_mutex { mut n => {
+                let raws: Vec<str> = [entry_of("b", "http://dash-b.example.lan", 1)]
+                let _ = n.receive(exchange.decode_all(raws), exchange.Arrival { spare_id: "e".repeat(32), wall_ms: 0, now })
+            } }
+            scope {
+                let keeping = fork { keep_what_is_known(kept, network, 5)? }
+                defer keeping.cancel()
+                assert logs("cannot write the addresses of other servers: ")?
+                // Several looks later there is no second line about it.
+                for digit in ["c", "d", "e"] {
+                    network.with_mutex { mut n => { n.registry.own_id = digit.repeat(32) } }
+                    assert logs("has the ID ${digit.repeat(32)} from now on")?
+                }
+            }
+            let lines = std.sys.Stdio.Capture.stderr_text()?.lines()
+            assert [true for line in lines if line.contains("the addresses of other servers")].len() == 1
         }
     }
 }

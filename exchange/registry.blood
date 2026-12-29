@@ -18,6 +18,15 @@ priv const REACT_EVERY_NS: u64 = MINUTE_NS
 /// Between two rises that together show that a server is alive.
 priv const PROOF_NS: u64 = 5 * MINUTE_NS
 
+/// Who is behind an answer.
+@derive(Copy, Eq, Show)
+enum Writer {
+    Other,
+    Ourselves,
+    /// It has our ID, but nothing says whether it is from us.
+    Unclear,
+}
+
 struct Registry {
     own_id: str,
     /// In the canonical form.
@@ -66,7 +75,13 @@ struct Applied {
     resend_own: bool = false,
     /// Our ID was taken, and this is the new one: store it and log an error.
     new_id: Option<str> = .None,
+    /// The servers that give an address which they did not give before.
+    moved: Vec<Moved> = [],
 }
+
+/// `before` is `.None` when the server is new here.
+@derive(Eq, Show)
+struct Moved { id: str, before: Option<str>, url: str }
 
 @derive(Copy, Eq, Show)
 enum Status { Available, Stale, Dead }
@@ -131,7 +146,11 @@ fn Registry.apply(mut r: Registry, move entries: Vec<Entry>, arrival: Arrival) -
     for entry in move entries {
         if entry.id == r.own_id && !r.own_came_back(entry, arrival, mut applied) { continue }
         let id = entry.id.clone()
-        if r.merge(move entry, arrival.now) && !applied.changed.contains(id) { applied.changed.push(id) }
+        let url = entry.content.url.clone()
+        let before: Option<str> = match r.known.get_view(id) { .Some(known) => .Some(known.entry.content.url.clone()), .None => .None }
+        if !r.merge(move entry, arrival.now) { continue }
+        if before != .Some(url.clone()) { applied.moved.push(Moved { id: id.clone(), before, url }) }
+        if !applied.changed.contains(id) { applied.changed.push(id) }
     }
     applied
 }
@@ -178,6 +197,35 @@ fn Registry.list(r: Registry, now: u64) -> Vec<Listed> {
         all.push(Listed { server: r.shown(known, now), bytes: known.entry.raw.len(), hidden: hidden.contains(id) })
     }
     all
+}
+
+/// The addresses of all other servers that are not forgotten, sorted by ID. Of several servers at one
+/// address, the one that is shown comes first.
+fn Registry.places(r: Registry, now: u64) -> Vec<hereabouts.store.Learned> {
+    let hidden = r.addresses(now).hidden
+    let shown: Vec<hereabouts.store.Learned> = []
+    let others: Vec<hereabouts.store.Learned> = []
+    for id in r.ids(now) {
+        let .Some(known) = r.known.get_view(id) else { continue }
+        if id == r.own_id { continue }
+        let place = hereabouts.store.Learned { id: id.clone(), url: known.entry.content.url.clone() }
+        if hidden.contains(id) { others.push(move place) } else { shown.push(move place) }
+    }
+    shown.append_move(move others)
+    shown
+}
+
+/// Whose answer this is, before its entries are merged (spec §5.4).
+fn Registry.writer_of(r: Registry, from: str, entries: Vec<Entry>) -> Writer {
+    if from != r.own_id { return .Other }
+    let is_there = false
+    for entry in entries {
+        if entry.id != from { continue }
+        is_there = true
+        // A clone with our `url` or a newer time is for the rules of spec §3.4.
+        if entry.content.url != r.own_url || entry.time > r.own_time { return .Unclear }
+    }
+    if is_there { .Ourselves } else { .Unclear }
 }
 
 /// Whether our own entry says this already.
@@ -235,7 +283,7 @@ priv fn Registry.is_news_about_us(r: Registry, entry: Entry) -> bool {
 
 /// Our own time never goes back (spec §3.3). At the highest time that an entry can have it stays
 /// where it is. Others then keep what they have, and when that comes back we draw a new ID.
-priv fn Registry.stamp_own(mut r: Registry, wall_ms: u64, now: u64) {
+fn Registry.stamp_own(mut r: Registry, wall_ms: u64, now: u64) {
     let .Some(own) = r.own.clone() else { return }
     r.own_time = std.num.min(std.num.max(wall_ms, r.own_time + 1), MAX_TIME)
     let _ = r.set(write(r.own_id, r.own_time, r.own_url, own), true, now)

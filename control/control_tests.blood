@@ -216,8 +216,8 @@ test "what debug says" {
     ]
     let _ = network.receive(hereabouts.exchange.decode_all(raws), arriving(100 * SECOND))
     let _ = network.receive(hereabouts.exchange.decode_all([entry("d", LEARNED, 1, "")]), arriving(160 * SECOND))
-    network.keep_outcome(MANUAL, .Ok { from: "b".repeat(32) }, 190 * SECOND)
-    network.keep_outcome(MANUAL, .Unreachable { reason: "no connection" }, 200 * SECOND)
+    network.keep_outcome(MANUAL, .Ok { from: "b".repeat(32) }, .Other, .None, 190 * SECOND, 190 * SECOND)
+    network.keep_outcome(MANUAL, .Unreachable { reason: "no connection" }, .Other, .None, 200 * SECOND, 200 * SECOND)
     let state = hereabouts.store.State { id: "a".repeat(32), manual: [MANUAL], learned: [hereabouts.store.Learned { id: "c".repeat(32), url: LEARNED }] }
     let text = report(Situation {
         version: "0.1.0", network, state, peers: [PEER, OWN, PEER], now: 220 * SECOND,

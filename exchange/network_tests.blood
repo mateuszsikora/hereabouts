@@ -153,18 +153,20 @@ test "the last outcome of an address, and who answered there" {
     let n = network_of("a")
     let url = address("b")
     assert n.last_try(url).is_none()
-    n.keep_outcome(url, .NotADashboard, 5)
-    assert n.last_try(url) == .Some(Tried { outcome: .NotADashboard, at: 5, answered: .None })
-    n.keep_outcome(url, .Ok { from: id_of("b") }, 6)
-    n.keep_outcome(url, .RedirectsToHttps, 7)
-    assert n.last_try(url) == .Some(Tried { outcome: .RedirectsToHttps, at: 7, answered: .Some(id_of("b")) })
+    n.keep_outcome(url, .NotADashboard, .Other, .None, 5, 5)
+    assert n.last_try(url) == .Some(Tried { outcome: .NotADashboard, at: 5, began: 5, answered: .None })
+    n.keep_outcome(url, .Ok { from: id_of("b") }, .Other, .None, 6, 6)
+    n.keep_outcome(url, .RedirectsToHttps, .Other, .None, 7, 7)
+    assert n.last_try(url) == .Some(Tried {
+        outcome: .RedirectsToHttps, at: 7, began: 7, answered: .Some(id_of("b")), owner: .Some(id_of("b")), worked_at: .Some(6),
+    })
 }
 
 test "only so many addresses are remembered, and the oldest goes first" {
     let n = network_of("a")
-    for i in 0..MAX_REMEMBERED { n.keep_outcome("http://h$i.lan", .NotADashboard, i) }
-    n.keep_outcome("http://h0.lan", .NotADashboard, 5000)
-    n.keep_outcome("http://new.lan", .NotADashboard, 5001)
+    for i in 0..MAX_REMEMBERED { n.keep_outcome("http://h$i.lan", .NotADashboard, .Other, .None, i, i) }
+    n.keep_outcome("http://h0.lan", .NotADashboard, .Other, .None, 5000, 5000)
+    n.keep_outcome("http://new.lan", .NotADashboard, .Other, .None, 5001, 5001)
     assert n.tried.len() == MAX_REMEMBERED
     assert n.last_try("http://h0.lan").is_some() && n.last_try("http://new.lan").is_some()
     assert n.last_try("http://h1.lan").is_none() && n.last_try("http://h2.lan").is_some()

@@ -1,0 +1,159 @@
+/// Where to send (spec §5.2 to §5.4): from the known addresses to one list of addresses per server.
+/// Pure functions. Every address is in the canonical form.
+namespace hereabouts.exchange
+
+/// How often an address is asked again that led to ourselves, or to another server than the one
+/// that gives it as its own: once an hour (spec §5.4). A little less here, because the answer came a moment
+/// after its heartbeat, and the one an hour later would be too early.
+const ASK_AGAIN_NS: u64 = 59 * MINUTE_NS
+
+/// The addresses, by where they come from.
+struct KnownAddresses {
+    own_url: str,
+    peers: Vec<str> = [],
+    manual: Vec<str> = [],
+    /// What other servers say about themselves.
+    learned: Vec<hereabouts.store.Learned> = [],
+    /// When the last message of each server arrived here, by ID.
+    heard: Map<str, u64>,
+    /// The addresses that a server gave until a moment ago, with its ID.
+    left: Map<str, str>,
+}
+
+/// One server in a round.
+@derive(Eq, Show)
+struct Target {
+    /// `.None` when nobody knows yet who is there.
+    expected: Option<str>,
+    /// To be tried one after the other, until the expected server answers.
+    urls: Vec<str>,
+}
+
+/// Whether this is what the round wanted from the server. Otherwise its next address is tried.
+fn Target.is_reached(target: Target, sent: Sent) -> bool {
+    let .Ok { from } = sent.outcome else { return false }
+    sent.writer == .Other && (target.expected.is_none() || target.expected == .Some(from.clone()))
+}
+
+/// An address of one server, with its place in the order of trying.
+@derive(Copy)
+priv struct Candidate {
+    rank: u64,
+    /// When the server last answered there as expected. 0 for never.
+    worked_at: u64,
+    /// The place in the list of all addresses.
+    at: u64,
+}
+
+/// The ranks of an address among those of its server. The lowest is tried first.
+priv const LOOK: u64 = 0
+priv const WORKED: u64 = 1
+priv const SPARE: u64 = 2
+priv const DEAD: u64 = 3
+
+/// Every address is in one target at most. So is every server, except for a dead address of one that is
+/// reached at another, and the address that it has just left: nobody knows who is there now.
+fn targets(known: KnownAddresses, tried: Map<str, Tried>, round: Round, now: u64) -> Vec<Target> {
+    let given_by: Map<str, str> = Map.new()
+    let urls: Vec<str> = []
+    for one in known.learned {
+        if given_by.contains(one.url) { continue }
+        given_by.insert(one.url.clone(), one.id.clone())
+        urls.push(one.url.clone())
+    }
+    let listed: Set<str> = Set.new()
+    for url in urls { let _ = listed.insert(url.clone()) }
+    for list in [known.peers.clone(), known.manual.clone()] {
+        for url in list { if listed.insert(url.clone()) { urls.push(url.clone()) } }
+    }
+
+    // By the ID of the server. An address of which nobody knows whose it is stands for itself.
+    let candidates: Map<str, Vec<Candidate>> = Map.new()
+    for at in 0..urls.len() {
+        let url = urls[at]
+        if url == known.own_url { continue }
+        let giver = given_by.get_cloned(url)
+        let last = tried.get_cloned(url)
+        let whose = owner_of(url, last, giver)
+        let heard = known.heard.get_cloned(whose) ?? 0
+        let .Some(rank) = rank(last, giver, heard, round, now) else { continue }
+        let worked_at = match last { .Some(one) if one.owner == .Some(whose.clone()) => one.worked_at ?? 0, _ => 0 }
+        candidates.push_entry(move whose, Candidate { rank, worked_at, at })
+    }
+
+    let all: Vec<Target> = []
+    for key in candidates.keys() {
+        let list = candidates.get_cloned(key) ?? []
+        list.sort_by { (a: Candidate, b: Candidate) -> Ordering =>
+            if a.rank != b.rank { a.rank.cmp(b.rank) } else if a.worked_at != b.worked_at { b.worked_at.cmp(a.worked_at) } else { a.at.cmp(b.at) }
+        }
+        let is_alive = list.any { one => one.rank != DEAD }
+        let own: Vec<str> = []
+        for one in list {
+            let url = urls[one.at].clone()
+            // As the last choice of its server it would not be tried while another one works, and whoever
+            // is there now would never be found.
+            if one.rank == DEAD && is_alive && round.is_heartbeat {
+                all.push(Target { expected: given_by.get_cloned(url), urls: [url] })
+            } else {
+                own.push(url)
+            }
+        }
+        // An address is not an ID.
+        if !own.is_empty() { all.push(Target { expected: if is_id(key) { .Some(key.clone()) } else { .None }, urls: own }) }
+    }
+    for url in known.left.keys() {
+        // One that is still in a list has its turn with that.
+        if url == known.own_url || listed.contains(url) { continue }
+        let .Some(id) = known.left.get_cloned(url) else { continue }
+        if may_be_there(id, tried.get_cloned(url)) { all.push(Target { expected: .Some(id), urls: [url.clone()] }) }
+    }
+    all
+}
+
+/// Whether server `id` can still be at the address that it has left. Then it may not be one server that moved,
+/// but two with the same ID, and the one there has to hear of the other (spec §3.4).
+priv fn may_be_there(id: str, tried: Option<Tried>) -> bool {
+    let .Some(last) = tried else { return true }
+    last.outcome is .Ok { .. } && last.owner == .Some(id.clone())
+}
+
+/// The server that an address is tried for. The one that answered there last, but when nobody answers there
+/// any more, rather the one that gives it as its own.
+priv fn owner_of(url: str, tried: Option<Tried>, giver: Option<str>) -> str {
+    let .Some(last) = tried else { return giver.clone() ?? url.clone() }
+    if last.outcome is .Ok { .. } { last.owner.clone() ?? giver.clone() ?? url.clone() } else { giver.clone() ?? last.owner.clone() ?? url.clone() }
+}
+
+/// `.None` when it is not the time for this address. `heard` is when its server last wrote to us.
+priv fn rank(tried: Option<Tried>, giver: Option<str>, heard: u64, round: Round, now: u64) -> Option<u64> {
+    let .Some(last) = tried else { return .Some(SPARE) }
+    if last.outcome is .Ok { .. } {
+        let is_old = since(last.at, now) >= ASK_AGAIN_NS
+        if last.is_ourselves { return if is_old { .Some(SPARE) } else { .None } }
+        // Another server gives this address as its own, and may have it back. Whoever answered there gets
+        // its message this way too, but otherwise by an address of its own.
+        if last.owner.is_some() && giver.is_some() && giver != last.owner { return .Some(if is_old { LOOK } else { SPARE }) }
+        return .Some(if last.worked_at.is_some() { WORKED } else { SPARE })
+    }
+    // Dead: once per heartbeat, and once more after every message of its server. What counts is when the
+    // request began, because the message can arrive while that one still waits for an answer.
+    if last.began >= round.last_heartbeat && last.began >= heard { return .None }
+    .Some(DEAD)
+}
+
+/// The addresses of other servers to keep on disk (spec §8.4). `entries` are those of the servers whose
+/// entry we have, and `stored` is what the file has. Without an entry an address stays for 7 days from the
+/// start, because the file does not say when its server gave the last sign of life.
+fn to_learn(entries: Vec<hereabouts.store.Learned>, stored: Vec<hereabouts.store.Learned>, own: hereabouts.store.Learned, running_ns: u64)
+    -> Vec<hereabouts.store.Learned>
+{
+    let all = [one.clone() for one in entries if one.url != own.url]
+    if running_ns >= REMOVED_NS { return all }
+    let known: Set<str> = Set.new()
+    for one in entries { let _ = known.insert(one.id.clone()) }
+    for one in stored {
+        if one.id != own.id && one.url != own.url && !known.contains(one.id) { all.push(one.clone()) }
+    }
+    all
+}

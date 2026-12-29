@@ -1,0 +1,91 @@
+/// The sending side of the exchange: who tells it that something happened, and one round of messages
+/// (spec §5). When and where to send is decided in `schedule` and `targets`.
+namespace hereabouts.exchange
+
+/// What waits to be sent. Telling it something never waits, so handlers may do that. It has to be released.
+struct Sender {
+    priv schedule: Shared<Mutex<Schedule>>,
+    /// Wakes whoever sends. It has room for one, because what happened is in `schedule`: nothing gets
+    /// lost when it is full.
+    priv wake: std.sync.Channel<()>,
+}
+
+fn Sender.new(now: u64) -> Sender {
+    Sender { schedule: Shared.new_mutex(Schedule.new(now)), wake: std.sync.Channel.new<()>(1) }
+}
+
+fn Sender.release(move s: Sender) {
+    let Sender { schedule, wake } = move s
+    schedule.release_mutex()
+    std.sync.Channel.release(move wake)
+}
+
+/// Our own entry says something else than before.
+fn Sender.own_changed(s: Sender) {
+    s.schedule.with_mutex { mut schedule => schedule.own_changed() }
+    let _ = s.wake.try_send(())
+}
+
+/// The entries of a message were merged. Whether that is news is for `Schedule.merged` to say.
+fn Sender.merged(s: Sender, applied: Applied) {
+    s.schedule.with_mutex { mut schedule => schedule.merged(applied) }
+    let _ = s.wake.try_send(())
+}
+
+fn Sender.page_opened(s: Sender) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    s.schedule.with_mutex { mut schedule => schedule.page_opened(now) }
+    let _ = s.wake.try_send(())
+}
+
+/// Waits until there is something to send.
+fn Sender.next_round(s: Sender) -> Round needs { std.sys.Clock } fails { std.tasks.Cancelled } {
+    while !std.tasks.scope_cancelled() {
+        let now = std.sys.Clock.now()
+        let (round, wait_ns) = s.schedule.with_mutex { mut schedule => {
+            let round = schedule.tick(now)
+            (round, schedule.wait_ns(now))
+        } }
+        if round is .Some(one) { return one }
+        // Nobody closes the channel, so this is how a cancel shows.
+        if s.wake.recv_timeout(wait_ns) is .Err(.Closed) { break }
+    }
+    fail std.tasks.Cancelled {}
+}
+
+/// Sends to all targets at the same time, and returns when the last one is done. A task for each of them
+/// and not `http.Client.execute_all`: that one looks up all names before it sends anything, so one slow
+/// name would take the 5 seconds of everybody (docs/ADR/0012).
+fn send_round(network: view Shared<Mutex<Network>>, sender: view Sender, targets: Vec<Target>)
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+{
+    // Each of them can take a thread. 128 is far above the number of servers at home, and below the
+    // threads that a small machine has for tasks. Any more have to wait.
+    scope(max_concurrency = 128) {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..targets.len() {
+            tasks.push_linear(fork { send_to(network, sender, targets[i]) })
+        }
+        for task in move tasks { task.join_ok() }
+    }
+}
+
+/// Tries the addresses of one server until it answers.
+priv fn send_to(network: view Shared<Mutex<Network>>, sender: view Sender, target: Target)
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    for url in target.urls {
+        let sent = send(network, url, target.expected)
+        // The program ends, and that says nothing about the address.
+        if std.tasks.scope_cancelled() { return }
+        sender.merged(sent.applied)
+        if sent.is_new {
+            let line = if sent.outcome is .Ok { .. } { "exchanges lists with $url" } else { "cannot send to $url: ${sent.outcome.text()}" }
+            std.sys.Stdio.eprintln(line)
+        }
+        if sent.outcome is .Ok { from } && sent.newly_left_out > 0 {
+            std.sys.Stdio.eprintln(left_out_text(sent.newly_left_out, from))
+        }
+        if target.is_reached(sent) { return }
+    }
+}

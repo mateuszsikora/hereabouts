@@ -1,0 +1,759 @@
+namespace hereabouts.exchange
+
+// Several servers in one home network that send by themselves, with the same functions as in the program.
+// Only the way there is played: a message takes a few milliseconds, and time is a number, so hours pass at once.
+
+const MS: u64 = 1_000_000
+/// How long a message is on its way.
+const TRAVEL_NS: u64 = 3 * MS
+
+struct Machine {
+    network: Network,
+    schedule: Schedule,
+    own: Own,
+    peers: Vec<str>,
+    state: hereabouts.store.State,
+    on: bool = true,
+    /// Servers of the running round that have not answered yet.
+    open: u64 = 0,
+    /// When each round began.
+    rounds: Vec<u64> = [],
+    log: Vec<str> = [],
+    /// How often the learned addresses changed. In the program each time is a write to the disk.
+    writes: u64 = 0,
+}
+
+enum Step {
+    /// The request arrives. `to` is `.None` when nobody is there.
+    Request { to: Option<u64>, draft: Draft },
+    /// The answer arrives.
+    Answer { by: u64, draft: Draft, message: Message },
+    /// Nobody answers.
+    Lost { draft: Draft },
+}
+
+/// One request on its way.
+struct Flight { at: u64, from: u64, target: Target, attempt: u64, step: Step }
+
+/// A request that was sent. `to` is the machine that got it.
+@derive(Eq, Show)
+struct Asked { at: u64, from: u64, to: Option<u64>, url: str }
+
+struct Lan {
+    machines: Vec<Machine>,
+    /// Which machine has an address.
+    hosts: Map<str, u64>,
+    flights: Vec<Flight>,
+    asked: Vec<Asked>,
+    /// The first of these machines cannot reach the second one.
+    walls: Vec<(u64, u64)> = [],
+    /// The most requests that one machine had on their way to another one at the same time.
+    most_at_once: u64 = 0,
+    now: u64 = T0,
+    new_ids: u64 = 0,
+}
+
+fn Lan.new() -> Lan { Lan { machines: [], hosts: Map.new(), flights: [], asked: [] } }
+
+/// Machine number `n` is server "abcde…"[n] at `address`, and also at `ip(n)`.
+fn Lan.add(mut l: Lan, peers: Vec<str>) {
+    let at = l.machines.len()
+    let digit = "abcdef"[at..at + 1].clone()
+    l.hosts.insert(address(digit), at)
+    l.hosts.insert(ip(at), at)
+    let network = Network.new(id_of(digit), address(digit), l.now)
+    let _ = network.publish(own_of(digit), wall(l.now), l.now)
+    l.machines.push(Machine {
+        network, schedule: Schedule.new(l.now), own: own_of(digit), peers: peers.clone(),
+        state: hereabouts.store.State { id: id_of(digit) },
+    })
+}
+
+fn ip(at: u64) -> str { "http://192.0.2.${10 + at}" }
+
+/// Machine `at` starts from a copy of the disk of server a, with an address of its own.
+fn Lan.clone_a(mut l: Lan, at: u64) {
+    l.machines[at].state = hereabouts.store.State { id: id_of("a") }
+    l.restart(at)
+}
+
+/// The program starts again with another address.
+fn Lan.move_to(mut l: Lan, at: u64, url: str) {
+    l.machines[at].network.registry.own_url = url.clone()
+    l.hosts.insert(url.clone(), at)
+    l.restart(at)
+}
+
+/// The settled list of this machine changed.
+fn Lan.change(mut l: Lan, at: u64, service_name: str) {
+    let own = Own { services: [service(service_name)], ..l.machines[at].own.clone() }
+    l.machines[at].own = own.clone()
+    if l.machines[at].network.publish(own, wall(l.now), l.now) { l.machines[at].schedule.own_changed() }
+}
+
+/// The program starts again. What it had on disk stays.
+fn Lan.restart(mut l: Lan, at: u64) {
+    let state = l.machines[at].state.clone()
+    let url = l.machines[at].network.registry.own_url.clone()
+    state.learned = l.machines[at].network.learned(state, l.now)
+    l.machines[at].state = state.clone()
+    l.machines[at].network = Network.new(state.id, url, l.now)
+    let _ = l.machines[at].network.publish(l.machines[at].own.clone(), wall(l.now), l.now)
+    l.machines[at].schedule = Schedule.new(l.now)
+    l.machines[at].open = 0
+}
+
+fn Lan.send(mut l: Lan, from: u64, target: Target, attempt: u64) {
+    if attempt >= target.urls.len() {
+        l.machines[from].open -= 1
+        return
+    }
+    let host = l.hosts.get_cloned(target.urls[attempt])
+    let to: Option<u64> = if (l.walls.any { wall => wall.0 == from && (host ?? from) == wall.1 }) { .None } else { host }
+    l.asked.push(Asked { at: l.now, from, to, url: target.urls[attempt].clone() })
+    let draft = l.machines[from].network.draft(target.expected, l.now)
+    l.flights.push(Flight { at: l.now + TRAVEL_NS, from, target: target.clone(), attempt, step: .Request { to, draft } })
+    if to.is_none() || to == .Some(from) { return }
+    let same = [true for one in l.flights if one.from == from && one.is_to(to)].len()
+    l.most_at_once = std.num.max(l.most_at_once, same)
+}
+
+fn Flight.is_to(f: Flight, machine: Option<u64>) -> bool {
+    match f.step { .Request { to, .. } => to == machine, .Answer { by, .. } => machine == .Some(by), .Lost { .. } => false }
+}
+
+fn Lan.arrival(mut l: Lan) -> Arrival {
+    let spare_id = "${"0".repeat(31)}${l.new_ids + 1}"
+    Arrival { spare_id, wall_ms: wall(l.now), now: l.now }
+}
+
+fn Lan.arrive(mut l: Lan, move flight: Flight) {
+    let Flight { from, target, attempt, step, .. } = move flight
+    match move step {
+        .Request { to, draft } => {
+            let answers = match to { .Some(at) => l.machines[at].on, .None => false }
+            if !answers {
+                // A machine that is off says nothing for 5 seconds.
+                l.flights.push(Flight { at: l.now + 5 * SECOND_NS, from, target, attempt, step: .Lost { draft } })
+                return
+            }
+            let by = to ?? 0
+            let arrival = l.arrival()
+            let answer = l.machines[by].network.answer(draft.message.from, decode_all(draft.message.servers), arrival)
+            if answer.applied.new_id.is_some() { l.new_ids += 1 }
+            l.machines[by].schedule.merged(answer.applied)
+            l.keep(by)
+            l.flights.push(Flight { at: l.now + TRAVEL_NS, from, target, attempt, step: .Answer { by, draft, message: answer.message.clone() } })
+        },
+        .Answer { draft, message, .. } => l.finish(from, target, attempt, move draft, .Ok { from: message.from.clone() }, message.servers),
+        .Lost { draft } => l.finish(from, target, attempt, move draft, .Unreachable { reason: "no answer within 5 seconds" }, []),
+    }
+}
+
+/// The addresses go to the disk, as `keep_what_is_known` in `main` does it.
+fn Lan.keep(mut l: Lan, at: u64) {
+    let learned = l.machines[at].network.learned(l.machines[at].state, l.now)
+    if l.machines[at].state.replace_learned(move learned) { l.machines[at].writes += 1 }
+}
+
+fn Lan.finish(mut l: Lan, from: u64, target: Target, attempt: u64, move draft: Draft, outcome: Outcome, raws: Vec<str>) {
+    let url = target.urls[attempt]
+    let arrival = l.arrival()
+    let sent = l.machines[from].network.finish(url, move draft, outcome, decode_all(raws), arrival)
+    if sent.applied.new_id.is_some() { l.new_ids += 1 }
+    l.machines[from].schedule.merged(sent.applied)
+    l.keep(from)
+    if sent.is_new { l.machines[from].log.push("$url ${if sent.outcome is .Ok { .. } { "ok" } else { "fails" }}") }
+    if target.is_reached(sent) { l.machines[from].open -= 1 } else { l.send(from, target, attempt + 1) }
+}
+
+/// Lets this much time pass.
+fn Lan.run(mut l: Lan, ns: u64) {
+    let end = l.now + ns
+    while true {
+        for at in 0..l.machines.len() {
+            // The same loop as in the program: no new round before the last one is over.
+            if !l.machines[at].on || l.machines[at].open > 0 { continue }
+            let .Some(round) = l.machines[at].schedule.tick(l.now) else { continue }
+            l.machines[at].rounds.push(l.now)
+            let peers = l.machines[at].peers.clone()
+            let state = l.machines[at].state.clone()
+            let targets = l.machines[at].network.begin(round, peers, state, wall(l.now), l.now)
+            l.machines[at].open = targets.len()
+            for target in targets { l.send(at, target, 0) }
+        }
+        let next = end
+        for flight in l.flights { next = std.num.min(next, flight.at) }
+        for machine in l.machines {
+            if machine.on && machine.open == 0 { next = std.num.min(next, l.now + machine.schedule.wait_ns(l.now)) }
+        }
+        if next >= end { l.now = end; return }
+        l.now = next
+        for i in 0..l.flights.len() {
+            if l.flights[i].at <= l.now {
+                if l.flights.try_remove(i) is .Some(flight) { l.arrive(move flight) }
+                break
+            }
+        }
+    }
+}
+
+/// Every message on its way arrives.
+fn Lan.rest(mut l: Lan) { l.run(20 * SECOND_NS) }
+
+/// Forgets what was counted so far.
+fn Lan.count_from_now(mut l: Lan) {
+    l.asked = []
+    l.most_at_once = 0
+    for at in 0..l.machines.len() { l.machines[at].rounds = []; l.machines[at].log = []; l.machines[at].writes = 0 }
+}
+
+/// The names of the services that this machine knows from every server, in the order of the IDs.
+fn Lan.services(l: Lan, at: u64) -> str {
+    let servers = l.machines[at].network.registry.view(l.now).servers
+    std.text.join([std.text.join([one.name.clone() for one in server.services ?? []], "+") for server in servers], " ")
+}
+
+fn Lan.shown(l: Lan, at: u64) -> str { shown(l.machines[at].network.registry, l.now) }
+
+/// How often this machine asked that one.
+fn Lan.times(l: Lan, from: u64, to: Option<u64>) -> u64 { [true for one in l.asked if one.from == from && one.to == to].len() }
+
+/// How often this machine used that address.
+fn Lan.by_address(l: Lan, from: u64, url: str) -> u64 { [true for one in l.asked if one.from == from && one.url == url].len() }
+
+/// Five servers that all have the same `PEERS`, with themselves in it.
+fn mesh_of_five() -> Lan {
+    let l = Lan.new()
+    for at in 0..5 { l.add([address("abcde"[to..to + 1]) for to in 0..5]) }
+    l
+}
+
+test "full mesh of 5 servers, one change: everybody knows it after 20 messages" {
+    let l = mesh_of_five()
+    l.rest()
+    for at in 0..5 { assert l.shown(at) == "a available, b available, c available, d available, e available" }
+    l.count_from_now()
+    let began = l.now
+    l.change(0, "wiki")
+    l.run(100 * MS)
+    for at in 0..5 { assert l.services(at) == "wiki gallery gallery gallery gallery" }
+    // a tells the others, and each of them tells everyone else once. Nobody sends a second time.
+    assert l.asked.len() == 5 * 4
+    for one in l.asked { assert one.at - began < 20 * MS }
+    assert l.most_at_once == 1
+    l.run(4 * MINUTE_NS)
+    assert l.asked.len() == 5 * 4
+}
+
+test "all five change at the same moment: still few messages, and they end" {
+    let l = mesh_of_five()
+    l.rest()
+    l.count_from_now()
+    for at in 0..5 { l.change(at, "wiki") }
+    l.run(4 * MINUTE_NS)
+    for at in 0..5 { assert l.services(at) == "wiki wiki wiki wiki wiki" }
+    // What arrives during a round is one more round, and not one for every change.
+    for at in 0..5 { assert l.machines[at].rounds.len() <= 3 }
+    assert l.asked.len() <= 5 * 4 * 3
+}
+
+test "ten minutes without changes are only heartbeats" {
+    let l = mesh_of_five()
+    l.rest()
+    l.count_from_now()
+    l.run(10 * MINUTE_NS)
+    for at in 0..5 { assert l.machines[at].rounds.len() == 2 && l.machines[at].log.is_empty() }
+    assert l.asked.len() == 2 * 5 * 4
+    // And they are what keeps everybody available.
+    l.run(3 * HOUR_NS)
+    for at in 0..5 { assert l.shown(at) == "a available, b available, c available, d available, e available" }
+}
+
+test "an opened page tells the others that we are there, and they do not send because of it" {
+    let l = mesh_of_five()
+    l.rest()
+    l.count_from_now()
+    let before = time_in(l.machines[1].network.registry, id_of("a"))
+    for _ in 0..100 {
+        l.machines[0].schedule.page_opened(l.now)
+        l.run(50 * MS)
+    }
+    assert l.machines[0].rounds.len() == 1 && l.asked.len() == 4
+    assert time_in(l.machines[1].network.registry, id_of("a")) > before
+}
+
+test "a chain a, b, c becomes a full mesh by itself" {
+    let l = Lan.new()
+    l.add([address("b")])
+    l.add([address("c")])
+    l.add([])
+    l.rest()
+    for at in 0..3 { assert l.shown(at) == "a available, b available, c available" }
+    l.count_from_now()
+    l.change(2, "wiki")
+    l.run(100 * MS)
+    assert l.times(2, .Some(0)) == 1 && l.times(2, .Some(1)) == 1
+    for at in 0..3 { assert l.services(at) == "gallery gallery wiki" }
+    // Also after a restart without the server that had told it.
+    l.machines[1].on = false
+    l.restart(2)
+    l.count_from_now()
+    l.run(MINUTE_NS)
+    assert l.times(2, .Some(0)) > 0 && l.shown(2).contains("a available")
+}
+
+test "a dead server: one try with every heartbeat, one line in the log, and the others do not wait" {
+    let l = mesh_of_five()
+    l.rest()
+    l.machines[4].on = false
+    l.run(6 * MINUTE_NS)
+    l.count_from_now()
+    // Changes do not go there, and do not wait for it.
+    for name in ["x", "y", "z"] {
+        l.run(MINUTE_NS / 2)
+        l.count_from_now()
+        let began = l.now
+        l.change(0, name)
+        l.run(50 * MS)
+        for at in 1..4 { assert l.services(at).starts_with("$name ") }
+        assert l.machines[0].rounds == [began] && l.times(0, .Some(4)) == 0
+    }
+    l.count_from_now()
+    // It is dead after an hour, and is tried also then.
+    l.run(2 * HOUR_NS)
+    assert l.shown(0).ends_with("e dead")
+    assert l.times(0, .Some(4)) == 24
+    assert l.machines[0].log.is_empty()
+    // It comes back and tells everybody itself.
+    l.machines[4].on = true
+    l.restart(4)
+    l.rest()
+    assert l.shown(0).ends_with("e available")
+    l.run(5 * MINUTE_NS)
+    assert l.machines[0].log == ["${address("e")} ok"]
+}
+
+test "a server that starts later has our changes at once, because it wrote to us" {
+    // b starts after our request to it failed, and while it is still on its way.
+    for later in [10 * SECOND_NS, 2 * SECOND_NS] {
+        let l = Lan.new()
+        l.add([address("b")])
+        l.add([address("a")])
+        l.machines[1].on = false
+        l.run(later)
+        l.machines[1].on = true
+        l.restart(1)
+        l.run(20 * SECOND_NS)
+        assert l.shown(0) == "a available, b available" && l.shown(1) == "a available, b available"
+        l.count_from_now()
+        l.change(0, "wiki")
+        l.run(100 * MS)
+        assert l.services(1) == "wiki gallery"
+        assert l.times(0, .Some(1)) == 1
+    }
+}
+
+test "only b can reach a: one more try after every message, in a round that has another reason" {
+    let l = Lan.new()
+    l.add([address("b")])
+    l.add([address("a")])
+    l.walls = [(0, 1)]
+    l.run(MINUTE_NS)
+    assert l.shown(0) == "a available, b available"
+    assert l.machines[0].log == ["${address("b")} fails"]
+    // Without a change there are only heartbeats, although b writes as often.
+    l.count_from_now()
+    l.run(HOUR_NS)
+    assert l.times(0, .None) == 12 && l.machines[0].rounds.len() == 12 && l.times(1, .Some(0)) == 12
+    // Many changes: one try for every heartbeat of ours and one for every message of b, not one per change.
+    l.count_from_now()
+    for i in 0..120 {
+        l.change(0, "s$i")
+        l.run(30 * SECOND_NS)
+    }
+    assert l.machines[0].rounds.len() >= 120
+    let messages = l.times(1, .Some(0))
+    // Two of b in 5 minutes: its heartbeat, and one more round because our answer to that had news.
+    assert messages == 24
+    assert l.times(0, .None) > 12
+    assert l.times(0, .None) <= 12 + messages
+    // b has everything from our answers, and the log has nothing new.
+    assert l.machines[0].log.is_empty()
+}
+
+test "an IP address and a name of one server are one request, and both servers stay when the IP address moves" {
+    let l = Lan.new()
+    l.add([ip(1), address("c")])
+    l.add([])
+    l.add([])
+    l.rest()
+    l.count_from_now()
+    l.run(HOUR_NS)
+    assert l.times(0, .Some(1)) == 12 && l.times(0, .Some(2)) == 12
+    assert l.most_at_once == 1
+
+    // The router gives b another address, and c the one that b had.
+    l.hosts.insert(ip(1), 2)
+    l.count_from_now()
+    l.run(5 * MINUTE_NS)
+    // c answered at the address of b, and b was tried by its name in the same round.
+    assert l.times(0, .Some(1)) == 1
+    for _ in 0..24 {
+        l.run(5 * MINUTE_NS)
+        assert l.shown(0) == "a available, b available, c available"
+    }
+    l.count_from_now()
+    l.run(HOUR_NS)
+    assert l.times(0, .Some(1)) == 12 && l.times(0, .Some(2)) == 12
+    assert l.most_at_once == 1
+}
+
+test "the address that worked fails: the other one in the same round" {
+    let l = Lan.new()
+    l.add([ip(1)])
+    l.add([])
+    l.rest()
+    // Nobody has the IP address any more.
+    let _ = l.hosts.remove(ip(1))
+    l.count_from_now()
+    l.change(0, "wiki")
+    l.rest()
+    assert l.services(1) == "wiki gallery"
+    assert l.times(0, .None) == 1 && l.times(0, .Some(1)) == 1
+    // From now on the name, and with every heartbeat a look whether somebody is at the IP address again.
+    l.count_from_now()
+    l.run(HOUR_NS)
+    assert l.times(0, .None) == 12 && l.times(0, .Some(1)) == 12
+    assert l.machines[0].log.is_empty()
+    // A change goes only to the name.
+    l.count_from_now()
+    l.change(0, "notes")
+    l.run(100 * MS)
+    assert l.times(0, .None) == 0 && l.times(0, .Some(1)) == 1
+    // b gets the IP address back. One request finds that out, and then there is one per round again.
+    l.hosts.insert(ip(1), 1)
+    l.run(5 * MINUTE_NS)
+    l.count_from_now()
+    l.run(HOUR_NS)
+    assert l.times(0, .Some(1)) == 12 && l.most_at_once == 1
+}
+
+test "a new server gets the IP address that another one had before" {
+    let l = Lan.new()
+    l.add([ip(1)])
+    l.add([])
+    l.add([])
+    l.machines[2].on = false
+    l.rest()
+    let _ = l.hosts.remove(ip(1))
+    l.run(HOUR_NS)
+    assert l.shown(0) == "a available, b available"
+    // Nobody tells c about the others, and only `PEERS` of a has its address.
+    l.hosts.insert(ip(1), 2)
+    l.machines[2].on = true
+    l.restart(2)
+    l.run(5 * MINUTE_NS + 10 * SECOND_NS)
+    for at in 0..3 { assert l.shown(at) == "a available, b available, c available" }
+    l.count_from_now()
+    l.run(HOUR_NS)
+    assert l.times(0, .Some(1)) == 12 && l.times(0, .Some(2)) == 12
+}
+
+test "the address that b gives leads to c, then to nobody, then to b again" {
+    for with_pause in [false, true] {
+        let l = Lan.new()
+        l.add([address("b"), address("c")])
+        l.add([])
+        l.add([])
+        l.rest()
+        l.hosts.insert(address("b"), 2)
+        l.run(10 * MINUTE_NS)
+        // c is asked by its own address, and once an hour by that of b.
+        l.count_from_now()
+        l.run(4 * HOUR_NS)
+        assert l.times(0, .Some(1)) == 0 && l.times(0, .Some(2)) == 48
+        assert l.by_address(0, address("b")) == 4 && l.by_address(0, address("c")) == 44
+        if with_pause {
+            let _ = l.hosts.remove(address("b"))
+            l.run(2 * HOUR_NS)
+        }
+        l.hosts.insert(address("b"), 1)
+        l.run(HOUR_NS + 5 * MINUTE_NS)
+        l.count_from_now()
+        l.run(HOUR_NS)
+        assert l.times(0, .Some(1)) == 12 && l.times(0, .Some(2)) == 12
+        assert l.most_at_once == 1
+    }
+}
+
+test "the same PEERS everywhere, with our own address as a name and as an IP address" {
+    let l = Lan.new()
+    let peers: Vec<str> = []
+    for at in 0..3 { peers.push(address("abc"[at..at + 1])); peers.push(ip(at)) }
+    for _ in 0..3 { l.add(peers) }
+    l.rest()
+    for at in 0..3 {
+        assert l.shown(at) == "a available, b available, c available"
+        assert !l.machines[at].log.any { line => line.contains(ip(at)) }
+    }
+    assert l.new_ids == 0
+    l.count_from_now()
+    l.run(5 * HOUR_NS + 10 * MINUTE_NS)
+    for at in 0..3 {
+        // Once an hour, because the address can move to another machine.
+        assert l.times(at, .Some(at)) == 5
+        assert l.machines[at].log.is_empty()
+    }
+    // One does move: the next time that it is asked, d is there.
+    l.add([])
+    l.hosts.insert(ip(0), 3)
+    l.run(HOUR_NS + 10 * MINUTE_NS)
+    assert l.shown(0) == "a available, b available, c available, d available"
+    assert l.new_ids == 0
+}
+
+test "a cloned disk: one new ID, everybody is seen, and then only heartbeats" {
+    let l = Lan.new()
+    l.add([address("b")])
+    l.add([])
+    // The second one has the ID of the first.
+    let clone = Network.new(id_of("a"), address("b"), l.now)
+    let _ = clone.publish(own_of("b"), wall(l.now), l.now)
+    l.machines[1].network = move clone
+    l.run(2 * MINUTE_NS)
+    assert l.new_ids == 1
+    for at in 0..2 { assert l.machines[at].network.registry.view(l.now).servers.len() == 2 }
+    l.count_from_now()
+    l.run(HOUR_NS)
+    assert l.asked.len() == 2 * 12
+}
+
+test "a cloned disk, and both copies only know a third server: one new ID, and nothing changes after that" {
+    // The addresses that c has in `PEERS`, and how long after a the copy starts.
+    let peers: Vec<Vec<str>> = [[], [address("a")], [address("b")], [address("a"), address("b")], [ip(0)], [ip(1)], [ip(1), address("a")]]
+    for i in 0..peers.len() {
+        for later in [0u64, 1 * MS, 3 * SECOND_NS, 100 * SECOND_NS] {
+            let l = Lan.new()
+            l.add([address("c")])
+            l.add([address("c")])
+            l.add(peers[i])
+            // It knows everybody through c.
+            l.add([address("c")])
+            l.machines[1].on = false
+            l.run(later)
+            l.machines[1].on = true
+            l.clone_a(1)
+            l.run(11 * MINUTE_NS)
+            std.test.assert_eq("new IDs, PEERS of c no. $i, ${later / MS} ms", l.new_ids, 1)
+            for at in 0..4 { assert l.shown(at).split(",").len() == 4 }
+            // After that there are only heartbeats, and no address changes.
+            l.count_from_now()
+            l.run(3 * HOUR_NS)
+            assert l.new_ids == 1
+            assert l.asked.len() == 36 * 4 * 3
+            for machine in l.machines { assert machine.rounds.len() == 36 && machine.writes == 0 && machine.log.is_empty() }
+        }
+    }
+}
+
+test "a cloned disk, and the third server can reach only one of the copies" {
+    for out_of_reach in 0..2 {
+        let l = Lan.new()
+        for _ in 0..2 { l.add([address("c")]) }
+        l.add([])
+        l.walls = [(2, out_of_reach)]
+        l.machines[1].on = false
+        l.run(100 * SECOND_NS)
+        l.machines[1].on = true
+        l.clone_a(1)
+        l.run(11 * MINUTE_NS)
+        l.count_from_now()
+        l.run(HOUR_NS)
+        assert l.new_ids == 1 && l.machines[2].writes == 0 && l.machines[2].rounds.len() == 12
+        for at in 0..3 { assert l.shown(at).split(",").len() == 3 }
+    }
+}
+
+test "a server gets another address: its old one is asked once more, and it stays the same server" {
+    let moved = "http://moved.example.lan"
+    // Who is at the old address now: nobody, still the same server, or c.
+    let answers: Vec<Option<u64>> = [.None, .Some(1), .Some(2)]
+    for there in answers {
+        let l = Lan.new()
+        l.add([])
+        l.add([address("a")])
+        l.add([address("a")])
+        l.rest()
+        l.count_from_now()
+        l.move_to(1, moved)
+        match there { .Some(at) => { l.hosts.insert(address("b"), at) }, .None => { let _ = l.hosts.remove(address("b")) } }
+        l.rest()
+        // Nobody needs the old one to reach it.
+        l.change(0, "wiki")
+        l.run(100 * MS)
+        assert l.services(1) == "wiki gallery gallery"
+        for at in [0u64, 2] {
+            assert l.by_address(at, address("b")) == 1 && l.by_address(at, moved) >= 1
+            assert l.machines[at].writes == 1
+        }
+        let old = match there { .None => " | ${address("b")} fails", .Some(1) => "", _ => " | ${address("b")} ok" }
+        std.test.assert_eq("the log of a", std.text.join(l.machines[0].log, " | "), "$moved ok$old")
+        l.count_from_now()
+        l.run(HOUR_NS)
+        assert l.new_ids == 0 && l.asked.len() == 3 * 2 * 12
+        for at in 0..3 { assert l.shown(at) == "a available, b available, c available" && l.machines[at].log.is_empty() }
+    }
+}
+
+test "an address that somebody removed with forget does not come back when its server moves" {
+    let l = Lan.new()
+    l.add([])
+    l.add([address("a")])
+    l.machines[0].state.manual = [ip(1), address("b")]
+    l.run(6 * MINUTE_NS)
+    assert l.by_address(0, ip(1)) > 0
+    l.machines[0].state.manual = [address("b")]
+    l.count_from_now()
+    l.move_to(1, "http://moved.example.lan")
+    l.rest()
+    assert l.by_address(0, ip(1)) == 0
+    // The other one was still in the list, so the move is over when it is removed now. A change is a message there
+    // and, because it is news, one back.
+    l.machines[0].state.manual = []
+    l.count_from_now()
+    l.change(0, "wiki")
+    l.run(HOUR_NS)
+    assert l.by_address(0, ip(1)) == 0 && l.by_address(0, address("b")) == 0
+    assert l.services(1) == "wiki gallery" && l.asked.len() == 2 + 2 * 12
+}
+
+test "only b can reach a, and b gets another address: nobody asks at the old one" {
+    let l = Lan.new()
+    l.add([])
+    l.add([address("a")])
+    l.walls = [(0, 1)]
+    l.run(MINUTE_NS)
+    l.count_from_now()
+    l.move_to(1, "http://moved.example.lan")
+    l.run(HOUR_NS)
+    assert l.by_address(0, address("b")) == 0 && l.shown(0) == "a available, b available"
+    // The first one is because of the move.
+    assert l.times(0, .None) == 1 + 12
+}
+
+// The real thing, with sockets.
+
+/// Resolves these names of this machine, one of them only after a while.
+layer SlowNames: http.HostLookup needs { std.tasks.Tasks } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host == "slow.example.lan" { std.tasks.sleep(std.time.millis(1500)) ?? () }
+        ["127.0.0.1"]
+    }
+}
+
+/// An answer of server `digit`, as `fake` sends it.
+fn reply_of(digit: str) -> str {
+    let body = write_message(Message { from: id_of(digit), servers: [raw_of(digit, 1)] })
+    "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+test "the next address of a server is tried in the same round, but only when the one before did not work" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(CLIENT) } {
+        // Who is at the first address, and how often each of the two is asked for b. Nobody is there for "".
+        for (first, expected) in [("", (0u64, 1u64)), ("c", (1, 1)), ("b", (1, 0))] {
+            let one = listen_locally()?
+            defer std.sys.Net.close(move one) ?? ()
+            let two = listen_locally()?
+            defer std.sys.Net.close(move two) ?? ()
+            let port = if first.is_empty() { unused_port()? } else { std.sys.Net.local_port(one)? }
+            let urls: Vec<str> = ["http://127.0.0.1:$port", "http://127.0.0.1:${std.sys.Net.local_port(two)?}"]
+            let network = Shared.new_mutex(network_of("a"))
+            defer network.release_mutex()
+            let sender = Sender.new(std.sys.Clock.now())
+            defer sender.release()
+            let asked_one = Shared.new_mutex(0u64)
+            defer asked_one.release_mutex()
+            let asked_two = Shared.new_mutex(0u64)
+            defer asked_two.release_mutex()
+            provide { std.sys.Stdio.Capture } {
+                scope {
+                    let server_one = fork { fake(one, reply_of(first), 0, asked_one) ?? () }
+                    defer server_one.cancel()
+                    let server_two = fork { fake(two, reply_of("b"), 0, asked_two) ?? () }
+                    defer server_two.cancel()
+                    send_round(network, sender, [Target { expected: .Some(id_of("b")), urls: urls.clone() }])
+                }
+            }
+            assert (asked_one.with_mutex { mut n => n }, asked_two.with_mutex { mut n => n }) == expected
+        }
+    }
+}
+
+@timeout(ms: 20000)
+test "one address never answers and one name takes long: the others are served in the usual time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { SlowNames, http.ClientFetch(CLIENT) } {
+        let silent = listen_locally()?
+        defer std.sys.Net.close(move silent) ?? ()
+        let good = listen_locally()?
+        defer std.sys.Net.close(move good) ?? ()
+        let good_port = std.sys.Net.local_port(good)?
+        let silent_port = std.sys.Net.local_port(silent)?
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        let sender = Sender.new(std.sys.Clock.now())
+        defer sender.release()
+        let asked = Shared.new_mutex(0u64)
+        defer asked.release_mutex()
+        let (began, slow) = (std.sys.Clock.now(), "http://slow.example.lan:$good_port")
+        let targets: Vec<Target> = [
+            Target { expected: .None, urls: [slow.clone()] },
+            Target { expected: .None, urls: ["http://127.0.0.1:$silent_port"] },
+            Target { expected: .None, urls: ["http://b.example.lan:$good_port"] },
+        ]
+        provide { std.sys.Stdio.Capture } {
+            scope {
+                let server = fork { fake(good, reply_of("b"), 0, asked) ?? () }
+                defer server.cancel()
+                send_round(network, sender, targets)
+            }
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("cannot send to http://127.0.0.1:$silent_port: unreachable: no answer within 5 seconds\n")
+        }
+        let took = [
+            (network.with_mutex { mut n => n.last_try(url) } ?? failed_at(0, .None)).at.saturating_sub(began) / MS
+            for url in ["http://b.example.lan:$good_port", slow, "http://127.0.0.1:$silent_port"]
+        ]
+        assert took[0] < 1000
+        assert took[1] >= 1500 && took[1] < 4000
+        assert took[2] >= 4900
+        assert sender.schedule.with_mutex { mut schedule => schedule.due }
+    } }
+}
+
+test "a cancel ends the wait for something to send, and a round" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(CLIENT) } {
+        let silent = listen_locally()?
+        defer std.sys.Net.close(move silent) ?? ()
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(silent)?}"
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        let sender = Sender.new(std.sys.Clock.now())
+        defer sender.release()
+        let _ = sender.next_round()?
+        let timer = std.time.Timer.start()
+        provide { std.sys.Stdio.Capture } {
+            scope {
+                let waiting = fork { let _ = sender.next_round()? }
+                defer waiting.cancel()
+                let sending = fork { send_round(network, sender, [Target { expected: .None, urls: [url.clone()] }]) }
+                defer sending.cancel()
+                // Until the request is on its way.
+                let fd = std.sys.Net.accept(silent)?
+                defer std.sys.Net.close(move fd) ?? ()
+            }
+            // That the program ends says nothing about the address.
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+        assert timer.elapsed_ms() < 2000
+    }
+}
