@@ -1,16 +1,21 @@
 namespace hereabouts.exchange
 
-/// What the endpoint answers, and its log.
-struct Replied { status: u16, body: str, log: str }
+/// What the endpoint answers, its log, and whether we send to the others because of the message.
+struct Replied { status: u16, body: str, log: str, sends: bool }
 
 fn post(network: view Shared<Mutex<Network>>, content_type: Option<str>, body: str) -> Replied
     needs { std.sys.Clock, std.sys.Random } fails { std.Malformed }
 {
     provide { std.sys.Stdio.Capture } {
-        let answer = answer_message(network, content_type, std.bytes.of_str(body))
+        let sender = Sender.new(std.sys.Clock.now())
+        defer sender.release()
+        let now = std.sys.Clock.now()
+        // The start is over.
+        let _ = sender.schedule.with_mutex { mut schedule => schedule.tick(now) }
+        let answer = answer_message(network, sender, content_type, std.bytes.of_str(body))
         assert answer.header("Content-Type") == .Some("application/json")
         assert answer.header("Cache-Control") == .Some("no-store")
-        Replied { status: answer.status, body: text_of(answer), log: std.sys.Stdio.Capture.stderr_text()? }
+        Replied { status: answer.status, body: text_of(answer), log: std.sys.Stdio.Capture.stderr_text()?, sends: sender.schedule.with_mutex { mut schedule => schedule.tick(now) }.is_some() }
     }
 }
 
@@ -114,4 +119,19 @@ test "another server with our ID: a new ID, and the old one is a foreign entry i
         assert answer.from == network.with_mutex { mut n => n.registry.own_id.clone() }
         assert answer.servers.len() == 2 && answer.servers.contains(clone)
     } }
+}
+
+test "only news is a reason to send, not that somebody asked" {
+    provide { std.sys.Host } {
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        let named = raw_at(address("b"), "b", 3, json(",'name':'server-b'"))
+        let cases: Vec<(Vec<str>, bool)> = [
+            ([], false), ([raw_of("b", 1)], true), ([raw_of("b", 1)], false),
+            // Only a newer time, and only a field that we do not know.
+            ([raw_of("b", 2)], false), ([raw_at(address("b"), "b", 2, json(",'x':1"))], false),
+            ([named], true),
+        ]
+        for (raws, sends) in cases { assert post_json(network, write_message(Message { from: id_of("b"), servers: raws.clone() }))?.sends == sends }
+    }
 }

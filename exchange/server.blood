@@ -8,8 +8,8 @@ const PATH: str = "/api/v1/exchange"
 priv struct Refusal { error: str, @std.Json(omit_empty: true) supported: Vec<u64> = [] }
 
 /// Merges the message in `body` and answers with our own. The caller keeps `body` within
-/// `MAX_MESSAGE_BYTES`, before it is in memory.
-fn answer_message(network: view Shared<Mutex<Network>>, content_type: Option<str>, body: [u8]) -> http.Response
+/// `MAX_MESSAGE_BYTES`, before it is in memory. Being asked is no reason to send, only news is (spec §5.1).
+fn answer_message(network: view Shared<Mutex<Network>>, sender: view Sender, content_type: Option<str>, body: [u8]) -> http.Response
     needs { std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     if !is_json(content_type ?? "") { return refuse(415, "the Content-Type has to be application/json", []) }
@@ -19,17 +19,12 @@ fn answer_message(network: view Shared<Mutex<Network>>, content_type: Option<str
     }
     let received = decode_all(message.servers)
     let spare_id = hereabouts.store.draw_id() ?? return refuse(500, "no random bytes", [])
-    let wall_ms = wall_ms()
-    let now = std.sys.Clock.now()
+    let arrival = Arrival { spare_id, wall_ms: wall_ms(), now: std.sys.Clock.now() }
     // Decoded before the lock and written after it, so that nobody waits for that (PLAN §4.3).
-    let (reply, cut) = network.with_mutex { mut n => {
-        let _ = n.receive(move received, Arrival { spare_id, wall_ms, now })
-        let draft = n.draft(.Some(message.from.clone()), now)
-        let reply = draft.message.clone()
-        (reply, n.arrived(move draft, message.from))
-    } }
-    if cut > 0 { std.sys.Stdio.eprintln(left_out_text(cut, message.from)) }
-    protected(http.Response.text(200, write_message(reply)).with_content_type("application/json"))
+    let answer = network.with_mutex { mut n => n.answer(message.from, move received, arrival) }
+    sender.merged(answer.applied)
+    if answer.newly_left_out > 0 { std.sys.Stdio.eprintln(left_out_text(answer.newly_left_out, message.from)) }
+    protected(http.Response.text(200, write_message(answer.message)).with_content_type("application/json"))
 }
 
 /// A line for the log. It comes once, when messages to that server begin to be too large.

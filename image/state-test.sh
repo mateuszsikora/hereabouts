@@ -130,9 +130,20 @@ answer="$(curl -fsS --max-time 5 -H 'Content-Type: application/json' \
   -d "{\"protocol\":1,\"from\":\"$other\",\"servers\":[{\"id\":\"$other\",\"time\":1,\"url\":\"$url-o.example.lan\",\"future\":1}]}" \
   "http://$(docker port "$name" 8080/tcp | head -n 1)/api/v1/exchange")"
 [[ $answer == "{\"protocol\":1,\"from\":\"$id\",\"servers\":["*"\"future\":1}]}" ]] || failed "answered $answer"
-said="$(docker exec "$name" /hereabouts debug)" || failed "debug does not work"
-[[ $said == *"$id"* && $said == *"$other"* && $said == *"$url-p.example.lan"*"from PEERS"*"not tried yet"* ]] ||
+# The program sends by itself, and nobody is at the address in `PEERS`.
+for _ in {1..150}; do
+  said="$(docker exec "$name" /hereabouts debug)" || failed "debug does not work"
+  [[ $said == *"$url-p.example.lan"*"from PEERS"*"unreachable: "* ]] && break
+  sleep 0.1
+done
+[[ $said == *"$id"* && $said == *"$other"* && $said == *"$url-p.example.lan"*"from PEERS"*"unreachable: "* ]] ||
   failed "debug said: $said"
+for _ in {1..50}; do
+  read_file /data/state.json
+  [[ $text == *"{\"id\":\"$other\",\"url\":\"$url-o.example.lan\"}"* ]] && break
+  sleep 0.1
+done
+[[ $text == *"{\"id\":\"$other\",\"url\":\"$url-o.example.lan\"}"* ]] || failed "the address of the other server is not in the file: $text"
 
 echo "forget and debug without a running program"
 for command in "forget dash.example.lan" debug; do

@@ -21,6 +21,10 @@ struct Network {
     priv too_large: Map<str, TooLarge>,
     /// By address, in canonical form.
     priv tried: Map<str, Tried>,
+    /// When the last message of a server arrived, by ID. Our own requests do not count.
+    priv heard: Map<str, u64>,
+    /// The addresses that servers gave until now, with the ID, for the next round (spec §5.3).
+    priv left: Map<str, str>,
 }
 
 /// The versions of one entry that were dropped because of their size.
@@ -32,21 +36,49 @@ struct TooLarge { count: u64, last_bytes: u64, last_at: u64 }
 struct Tried {
     outcome: Outcome,
     at: u64,
+    /// When the request began.
+    began: u64 = 0,
     /// Which ID answered there the last time that one did.
     answered: Option<str>,
+    /// The other server that the address belongs to, because it answered there last.
+    owner: Option<str> = .None,
+    /// When that one last answered there as expected.
+    worked_at: Option<u64> = .None,
+    /// The last answer was from ourselves (spec §5.4).
+    is_ourselves: bool = false,
 }
 
 /// `own_url` is in the canonical form.
 fn Network.new(own_id: str, own_url: str, now: u64) -> Network {
     Network {
         registry: Registry.new(own_id, own_url, now),
-        turns: Map.new(), strangers: Map.new(), too_large: Map.new(), tried: Map.new(),
+        turns: Map.new(), strangers: Map.new(), too_large: Map.new(), tried: Map.new(), heard: Map.new(), left: Map.new(),
     }
 }
 
-/// Publishes our own entry when it says something else than before.
-fn Network.publish(mut n: Network, own: Own, wall_ms: u64, now: u64) {
-    if !n.registry.says(own) { n.registry.publish_own(own.clone(), wall_ms, now) }
+/// Publishes our own entry when it says something else than before. False when it does not.
+fn Network.publish(mut n: Network, own: Own, wall_ms: u64, now: u64) -> bool {
+    if n.registry.says(own) { return false }
+    n.registry.publish_own(own.clone(), wall_ms, now)
+    true
+}
+
+/// Where to send in this round, after our own entry got its new time (spec §5.1).
+fn Network.begin(mut n: Network, round: Round, peers: Vec<str>, state: hereabouts.store.State, wall_ms: u64, now: u64) -> Vec<Target> {
+    if round.stamp { n.registry.stamp_own(wall_ms, now) }
+    let known = KnownAddresses {
+        own_url: n.registry.own_url.clone(), peers: peers.clone(), manual: state.manual.clone(), learned: n.learned(state, now),
+        heard: n.heard.clone(), left: n.left.clone(),
+    }
+    // Only once, whatever comes of it.
+    n.left = Map.new()
+    targets(known, n.tried, round, now)
+}
+
+/// The learned addresses, as they belong into the file that has this state now.
+fn Network.learned(n: Network, state: hereabouts.store.State, now: u64) -> Vec<hereabouts.store.Learned> {
+    let own = hereabouts.store.Learned { id: n.registry.own_id.clone(), url: n.registry.own_url.clone() }
+    to_learn(n.registry.places(now), state.learned, own, since(n.registry.started, now))
 }
 
 /// Merges the entries of a message.
@@ -58,12 +90,19 @@ fn Network.receive(mut n: Network, move received: Entries, arrival: Arrival) -> 
         let before = match n.too_large.get_view(id) { .Some(seen) => seen.count, .None => 0 }
         remember(mut n.too_large, id, TooLarge { count: before + 1, last_bytes: one.bytes, last_at: arrival.now }, MAX_REMEMBERED)
     }
-    n.registry.apply(move entries, arrival)
+    let applied = n.registry.apply(move entries, arrival)
+    for one in applied.moved {
+        if one.before is .Some(old) { remember(mut n.left, old, one.id.clone(), MAX_REMEMBERED) }
+        // That another server answered there last no longer counts, but a dead address is not due earlier (spec §5.3).
+        let _ = n.tried.modify(one.url) { mut last => if last.owner != .Some(one.id.clone()) { last.owner = .None; last.worked_at = .None } }
+    }
+    applied
 }
 
 /// A message on its way. It counts only when it arrived.
 struct Draft {
     message: Message,
+    priv made_at: u64,
     /// The server that the message was made for.
     priv expected: Option<str>,
     priv chosen: Chosen,
@@ -74,7 +113,7 @@ fn Network.draft(n: Network, receiver: Option<str>, now: u64) -> Draft {
     let own_id = n.registry.own_id.clone()
     let turn = n.turn_of(receiver ?? "")
     let chosen = choose(n.registry.outgoing(receiver, now), own_id, receiver, turn, MAX_MESSAGE_BYTES)
-    Draft { message: Message { from: own_id, servers: chosen.servers.clone() }, expected: receiver.clone(), chosen }
+    Draft { message: Message { from: own_id, servers: chosen.servers.clone() }, made_at: now, expected: receiver.clone(), chosen }
 }
 
 fn Network.turn_of(n: Network, id: str) -> Turn {
@@ -100,13 +139,80 @@ fn Network.arrived(mut n: Network, move draft: Draft, receiver: str) -> u64 {
     if was_cut { 0 } else { draft.chosen.left_out }
 }
 
-/// Keeps the outcome of a request to `url`, which is in the canonical form.
-fn Network.keep_outcome(mut n: Network, url: str, outcome: Outcome, now: u64) {
-    let answered: Option<str> = match outcome {
-        .Ok { from } => .Some(from.clone()),
-        _ => match n.tried.get_view(url) { .Some(last) => last.answered.clone(), .None => .None },
+/// Our answer to somebody else's message.
+struct Answer {
+    message: Message,
+    applied: Applied,
+    /// What `Network.arrived` returned: how many entries did not fit, when that is worth a line in the log.
+    newly_left_out: u64,
+}
+
+/// The message of `from` arrived here, and this is the answer. Merged first, so that the answer has the result.
+fn Network.answer(mut n: Network, from: str, move received: Entries, arrival: Arrival) -> Answer {
+    // It runs, so a request to it may work now (spec §5.2).
+    remember(mut n.heard, from, arrival.now, MAX_REMEMBERED)
+    let applied = n.receive(move received, arrival)
+    let draft = n.draft(.Some(from.clone()), arrival.now)
+    let message = draft.message.clone()
+    Answer { message, applied, newly_left_out: n.arrived(move draft, from) }
+}
+
+/// What one request brought.
+@derive(Eq, Show)
+struct Sent {
+    outcome: Outcome,
+    /// Who is there, when the outcome is `Ok`.
+    writer: Writer,
+    /// The outcome is another one than the last time, which is worth a line in the log (spec §5.2).
+    is_new: bool,
+    /// What the entries of the answer changed here.
+    applied: Applied,
+    /// The same as in `Answer`.
+    newly_left_out: u64,
+}
+
+/// A request to `url` is over. `received` has the entries of the answer, when there is one.
+fn Network.finish(mut n: Network, url: str, move draft: Draft, outcome: Outcome, move received: Entries, arrival: Arrival) -> Sent {
+    let (expected, began) = (draft.expected.clone(), draft.made_at)
+    let applied = Applied {}
+    let newly_left_out = 0u64
+    let writer = Writer.Other
+    if outcome is .Ok { from } {
+        writer = n.registry.writer_of(from, received.entries)
+        applied = n.receive(move received, Arrival { answer_from: .Some(from.clone()), ..arrival.clone() })
+        // A cloned server showed itself, and the ID is only its own now.
+        if from != n.registry.own_id { writer = .Other }
+        newly_left_out = n.arrived(move draft, from)
     }
-    remember(mut n.tried, url, Tried { outcome: outcome.clone(), at: now, answered }, MAX_REMEMBERED)
+    let is_new = n.keep_outcome(url, outcome, writer, expected, began, arrival.now)
+    Sent { outcome: outcome.clone(), writer, is_new, applied, newly_left_out }
+}
+
+/// Keeps the outcome of a request to `url`, which is in the canonical form. `expected` is the server that
+/// the request was made for, and `began` when that was. True when the outcome is worth a line in the log.
+fn Network.keep_outcome(mut n: Network, url: str, outcome: Outcome, writer: Writer, expected: Option<str>, began: u64, now: u64) -> bool {
+    let before = n.tried.get_cloned(url)
+    let next = Tried { outcome: outcome.clone(), at: now, began, answered: .None }
+    if before is .Some(last) {
+        next.answered = last.answered.clone()
+        next.owner = last.owner.clone()
+        next.worked_at = last.worked_at
+    }
+    let is_new = match before { .Some(last) => !outcome.is_like(last.outcome), .None => true }
+    if outcome is .Ok { from } {
+        next.answered = .Some(from.clone())
+        match writer {
+            .Other => {
+                let as_expected = expected.is_none() || expected == .Some(from.clone())
+                next.worked_at = if as_expected { .Some(now) } else { .None }
+                next.owner = .Some(from.clone())
+            },
+            .Ourselves => { next.owner = .None; next.worked_at = .None; next.is_ourselves = true; is_new = false },
+            .Unclear => { is_new = false },
+        }
+    }
+    remember(mut n.tried, url, move next, MAX_REMEMBERED)
+    is_new
 }
 
 fn Network.last_try(n: Network, url: str) -> Option<Tried> { n.tried.get_cloned(url) }

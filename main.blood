@@ -11,9 +11,14 @@ const DRAIN_MS: u64 = 5000
 
 const DOCKER_SOCKET: str = "/var/run/docker.sock"
 
-/// How often to look whether a change has lasted long enough for other servers (spec §2.8), and
-/// whether this server got a new ID (spec §3.4).
-const LOOK_EVERY_MS: i64 = 1000
+/// How often to look whether a change has lasted long enough for other servers (spec §2.8).
+const SETTLE_EVERY_MS: i64 = 500
+
+/// How often to look whether the file has to follow what is known (spec §8.5).
+const KEEP_EVERY_MS: i64 = 1000
+
+/// Dashboards talk over plain HTTP, and in the local network (spec §1.2).
+const PLAIN_HTTP: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 
 /// How long `healthcheck` waits, from connecting to the last byte (spec §8.8).
 const HEALTHCHECK_MS: u64 = 3000
@@ -36,6 +41,7 @@ layer Routes.Memory(
     own: view Shared<Mutex<web.Own>>,
     kept: view store.Store,
     network: view Shared<Mutex<exchange.Network>>,
+    sender: view exchange.Sender,
 ): http.App needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", HEALTHZ)?
@@ -50,12 +56,16 @@ layer Routes.Memory(
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
         match req.route_id() {
-            PAGE => web.page_response(shown(own, kept), web.choice_of(req)),
+            PAGE => {
+                // `HEAD` comes from programs that only look whether somebody answers.
+                if req.method() is .Get { sender.page_opened() }
+                web.page_response(shown(own, kept), web.choice_of(req))
+            },
             SERVERS => web.servers_response(shown(own, kept)),
             SETTINGS_SAVED => web.settings_response(web.choice_sent(req)),
             SETTINGS_SCRIPT => web.script_response(web.SETTINGS),
             DESIGN_FILE => design_file(req.param(0) ?? "", req.param(1) ?? ""),
-            EXCHANGE => exchange.answer_message(network, req.header("Content-Type"), req.body_bytes()),
+            EXCHANGE => exchange.answer_message(network, sender, req.header("Content-Type"), req.body_bytes()),
             _ => http.Response.text(200, "ok"),
         }
     }
@@ -229,7 +239,12 @@ fn docker_is_away(own: view Shared<Mutex<web.Own>>, mut logged: Logged, error: d
 
 /// Moves changes that last to the settled list and publishes that one, until it is cancelled
 /// (spec §2.8). It goes on while Docker is away: a change from before that is as old as any other.
-fn settle_lists(own: view Shared<Mutex<web.Own>>, network: view Shared<Mutex<exchange.Network>>, every_ms: i64)
+fn settle_lists(
+    own: view Shared<Mutex<web.Own>>,
+    network: view Shared<Mutex<exchange.Network>>,
+    sender: view exchange.Sender,
+    every_ms: i64,
+)
     needs { std.sys.Clock, std.tasks.Tasks } fails { std.tasks.Cancelled }
 {
     while true {
@@ -239,39 +254,70 @@ fn settle_lists(own: view Shared<Mutex<web.Own>>, network: view Shared<Mutex<exc
             own.lists.tick(now)
             own.clone()
         } }
-        publish(known, own, network)
+        if publish(known, own, network) { sender.own_changed() }
     }
 }
 
 /// Puts the settled list into our own entry. While nobody knows the services, or Docker is still to be
 /// asked for the name, there is no entry (spec §4.1). Only one task may call this, or an older list could replace a newer one.
-fn publish(known: web.Own, own: view Shared<Mutex<web.Own>>, network: view Shared<Mutex<exchange.Network>>)
+/// Returns whether the entry says something else than before.
+fn publish(known: web.Own, own: view Shared<Mutex<web.Own>>, network: view Shared<Mutex<exchange.Network>>) -> bool
     needs { std.sys.Clock }
 {
-    if known.name_pending { return }
-    let .Some(services) = known.lists.settled else { return }
+    if known.name_pending { return false }
+    let .Some(services) = known.lists.settled else { return false }
     let entry = exchange.own_that_fits(known.name, known.url, services)
     let left_out = services.len() - entry.services.len()
     if left_out != known.left_out { own.with_mutex { mut own => { own.left_out = left_out } } }
     let wall_ms = exchange.wall_ms()
     let now = std.sys.Clock.now()
-    network.with_mutex { mut n => { n.publish(entry, wall_ms, now) } }
+    network.with_mutex { mut n => n.publish(entry, wall_ms, now) }
 }
 
-/// Stores a new ID, which the network gave us because another server has the old one (spec §3.4).
-/// Whoever merged the message may not wait for the disk (PLAN §4.3), so a task looks for it.
-fn keep_new_id(kept: view store.Store, network: view Shared<Mutex<exchange.Network>>, every_ms: i64)
-    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.tasks.Cancelled }
+/// Sends our list to the other servers whenever there is a reason (spec §5), until it is cancelled.
+fn keep_sending(
+    peers: Vec<str>,
+    kept: view store.Store,
+    network: view Shared<Mutex<exchange.Network>>,
+    sender: view exchange.Sender,
+)
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    while true {
+        let round = sender.next_round()?
+        let state = kept.state()
+        let wall_ms = exchange.wall_ms()
+        let now = std.sys.Clock.now()
+        let targets = network.with_mutex { mut n => n.begin(round, peers, state, wall_ms, now) }
+        exchange.send_round(network, sender, targets)
+    }
+}
+
+/// Stores what the network learned: a new ID, because another server has the old one (spec §3.4), and
+/// the addresses of other servers (spec §8.4). Whoever merged the message may not wait for the disk
+/// (PLAN §4.3), so a task looks for it. The same task forgets servers after 7 days (spec §6.1).
+fn keep_what_is_known(kept: view store.Store, network: view Shared<Mutex<exchange.Network>>, every_ms: i64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.tasks.Cancelled }
 {
     while true {
         std.tasks.sleep(std.time.millis(every_ms))?
-        let old = kept.state().id
-        let new = network.with_mutex { mut n => n.registry.own_id.clone() }
-        if new == old { continue }
-        log("error: another server has the ID of this one, $old, for example because its disk is a copy. This server has the ID $new from now on")
-        try { kept.replace_id(new)? } catch {
+        let state = kept.state()
+        let now = std.sys.Clock.now()
+        let (new, learned) = network.with_mutex { mut n => {
+            let _ = n.expire(now)
+            (n.registry.own_id.clone(), n.learned(state, now))
+        } }
+        if new != state.id {
+            log("error: another server has the ID of this one, ${state.id}, for example because its disk is a copy. This server has the ID $new from now on")
+            try { kept.replace_id(new)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    log("cannot write the new ID: ${kind.message()}. Solve that and restart the container")
+                },
+            }
+        }
+        try { kept.replace_learned(learned)? } catch {
             std.sys.IoError { kind, .. } => {
-                log("cannot write the new ID: ${kind.message()}. Solve that and restart the container")
+                log("cannot write the addresses of other servers: ${kind.message()}. Solve that and restart the container")
             },
         }
     }
@@ -412,8 +458,7 @@ pub fn main() -> u8 {
         match command(std.os.args()) {
             .Serve => (),
             .Healthcheck => {
-                let plain = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-                return provide { http.DnsLookup, http.ClientFetch(plain) } {
+                return provide { http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
                     if is_healthy(PORT, HEALTHCHECK_MS) { 0 } else { 1 }
                 }
             },
@@ -434,6 +479,8 @@ pub fn main() -> u8 {
             defer kept.release()
             let network = Shared.new_mutex(exchange.Network.new(kept.state().id, settings.url, std.sys.Clock.now()))
             defer network.release_mutex()
+            let sender = exchange.Sender.new(std.sys.Clock.now())
+            defer sender.release()
             let pool = http.WorkerPool.new(http.WorkerConfig {})?
             defer pool.release()
             let (server, handle) = http.BoundServer.bind(http.ServerConfig {
@@ -445,7 +492,8 @@ pub fn main() -> u8 {
             defer handle.release()
             log("listening on port $PORT")
             provide {
-                Routes.Memory(own, kept, network), http.Exchange.FromApp,
+                Routes.Memory(own, kept, network, sender), http.Exchange.FromApp,
+                http.DnsLookup, http.ClientFetch(PLAIN_HTTP),
                 // No route needs a worker yet, so nothing handles one.
                 http.WorkerHandler.None, http.WorkerLane.FromPool(pool),
                 http.SseHub.None, http.Ticker.None, http.PipeLane.None,
@@ -457,12 +505,14 @@ pub fn main() -> u8 {
                     // Next to the server, so that a slow Docker does not delay it.
                     let following = fork { follow_docker(DOCKER_SOCKET, docker.Limits {}, docker.Pace {}, settings, own)? }
                     defer following.cancel()
-                    let settling = fork { settle_lists(own, network, LOOK_EVERY_MS)? }
+                    let settling = fork { settle_lists(own, network, sender, SETTLE_EVERY_MS)? }
                     defer settling.cancel()
-                    let keeping = fork { keep_new_id(kept, network, LOOK_EVERY_MS)? }
+                    let keeping = fork { keep_what_is_known(kept, network, KEEP_EVERY_MS)? }
                     defer keeping.cancel()
                     let answering = fork { answer_subcommands(control.SOCKET, kept, network, settings.peers) }
                     defer answering.cancel()
+                    let sending = fork { keep_sending(settings.peers, kept, network, sender)? }
+                    defer sending.cancel()
                     server.run_on_signals(signals)?
                 }
             }

@@ -197,6 +197,7 @@ An entry with **our** ID can arrive that we did not send: with a higher `time`, 
 - The answer to the message that showed the conflict has the new ID already. The file gets it within seconds.
 - Until we have published an entry since our start, there is nothing to compare with: only the `time` is taken over from an entry with the same `url`, however long ago the start was, and one with a different `url` is ignored.
 - One more case is always a conflict: an answer whose writer has our ID and a different `url` (§5.4).
+- Two servers with the same ID that only know a third one learn of each other through that one, because it also sends to the address that the ID had until then (§5.3). For that it has to reach one of the two. When it reaches neither, nobody notices the conflict.
 
 ### 3.5 Two IDs with the same address
 
@@ -339,22 +340,30 @@ When the list does not fit into one message (§4.4), asking again brings the nex
 - An entry that has only a newer `time` is not passed on at once, but with the next message. The same holds for a change in fields we do not know. So no message can circle for ever.
 - Being asked is no reason to send.
 - Changes that arrive while a round is running are collected into **one** further round.
-- To one server there is never more than one request at a time.
+- To one server there is never more than one request at a time, as far as we know which addresses belong to it. §5.3 has the exceptions.
 
 ### 5.2 Where we send
 
 - To the addresses from `PEERS`, the manual ones, and those of all known servers, dead ones included. Our own is left out, and so are repetitions (canonical form, §8.3).
 - All requests of a round run at the same time. A dead server does not delay the others.
-- A dead address is tried with every heartbeat, no more often. The log has one line when its outcome changes, not one per attempt.
+- A dead address is tried with every heartbeat, and in between only after a message of its server. The log has one line when its outcome changes, not one per attempt.
+- An address is dead when its last request had another outcome than `ok` (§4.5). Without a message of its server it is tried at most once from one heartbeat to the next. The start counts as a heartbeat.
+- A valid message from a server shows that it runs, and allows one more try before the next heartbeat. So our changes reach it at once, also when it started after us. When the server has several addresses, each of them gets one more try (§5.3). The message is still no reason to send (§5.1): the try waits for a round that starts for another reason. An answer to a request of ours is not such a message.
+- When only one of two servers can reach the other, the one that cannot therefore tries more often than with every heartbeat, but at most once more for every message.
+- For the log, being unreachable for another reason is not another outcome: a machine that is off gives several of them. `debug` shows the last one (§8.8).
 
 ### 5.3 One server with several addresses
 
 An example is an IP address typed by hand and the name from the entry.
 
-- `from` in the answer tells which server is behind an address. A server with several addresses gets one request per round.
+- `from` in the answer tells which server is behind an address. A server with several addresses gets one request per round, as soon as we know that they belong to it. The exceptions are a dead address at which it answers again and the address that it has just left, see below.
 - We use the address that worked last. "Worked" means that **the expected ID** answered.
 - When it does not work, we try the others in the same round, each at most once.
 - When another ID answers, because the router gave the IP address to another machine, the address now belongs to that ID. For the former one we try its other addresses at once.
+- A dead address does not belong to anybody for sure. When its server is reached at another one, the dead address is still tried with every heartbeat, with a request of its own, because another server may have it now. When the same server answers there again, it gets two requests in that round.
+- When the entry of a server we know arrives with another address, the next round also goes once to the address that it gave until then, with a request of its own ([ADR 0013](ADR/0013-ask-the-old-address-once.md)). Two servers with the same ID would otherwise replace each other's entry with every heartbeat, and neither would ever hear of the other (§3.4). Whoever is still at the old address gets the new entry and decides. A server that really moved is not there any more, or knows the entry as its own. The old address is left out when it is dead, when another server or we ourselves answered there last, and when it is in a list anyway (§5.2). It does not become a known address again, so one that was removed with `forget` does not come back.
+- A server can begin to give an address at which another one answered last. That answer no longer counts: until somebody answers there again, the address is one of the server that gives it, like one that was never tried. This does not make a dead address due earlier (§5.2), nor one at which we ourselves answered (§5.4).
+- A server can give an address as its own in its entry although another server answers there, for example after a mistake in DNS. The address belongs to the one that answers, but that one is asked there only when it has no other address that works. In addition, once an hour the message for it goes there instead, to see whether the first server has its address back.
 
 ### 5.4 Our own address in the list
 

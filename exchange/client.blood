@@ -16,18 +16,25 @@ enum Outcome {
     Unreachable { reason: str },
 }
 
+/// Completes a sentence that starts with the address.
+fn Outcome.text(outcome: Outcome) -> str {
+    match outcome {
+        .Ok { .. } => "ok",
+        .RedirectsToHttps => "redirects to https: set HTTPS_METHOD=noredirect on that dashboard",
+        .IncompatibleVersion => "a dashboard with an incompatible version",
+        .NotADashboard => "something answers, but it is not a dashboard",
+        .Unreachable { reason } => "unreachable: $reason",
+    }
+}
+
+/// Whether the log has nothing new to say. A machine that is off is unreachable for changing reasons.
+fn Outcome.is_like(outcome: Outcome, other: Outcome) -> bool {
+    if outcome is .Unreachable { .. } && other is .Unreachable { .. } { return true }
+    outcome == other
+}
+
 /// A request that can be sent, and what has to be remembered until its answer.
 struct Prepared { request: http.ClientRequest, priv draft: Draft }
-
-/// What one request brought.
-@derive(Eq, Show)
-struct Sent {
-    outcome: Outcome,
-    /// What the entries of the answer changed here.
-    applied: Applied,
-    /// What `Network.arrived` returned: how many entries did not fit, when that is worth a line in the log.
-    newly_left_out: u64,
-}
 
 /// `url` is in the canonical form. `receiver` is the server that is expected there, when we know one.
 fn prepare(network: view Shared<Mutex<Network>>, url: str, receiver: Option<str>) -> Prepared needs { std.sys.Clock } {
@@ -57,19 +64,9 @@ fn finish(
         .Some(answer) if !spare_id.is_empty() => answer.servers.clone(),
         _ => [],
     })
-    let wall_ms = wall_ms()
-    let now = std.sys.Clock.now()
+    let arrival = Arrival { spare_id, wall_ms: wall_ms(), now: std.sys.Clock.now() }
     let draft = prepared.draft
-    network.with_mutex { mut n => {
-        let applied = Applied {}
-        let newly_left_out = 0u64
-        if outcome is .Ok { from } {
-            applied = n.receive(move received, Arrival { answer_from: .Some(from.clone()), spare_id, wall_ms, now })
-            newly_left_out = n.arrived(move draft, from)
-        }
-        n.keep_outcome(url, outcome, now)
-        Sent { outcome: outcome.clone(), applied, newly_left_out }
-    } }
+    network.with_mutex { mut n => n.finish(url, move draft, outcome, move received, arrival) }
 }
 
 /// Exchanges lists with one address.

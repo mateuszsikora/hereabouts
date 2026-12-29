@@ -186,7 +186,7 @@ test "before our first entry the answer of a clone is a conflict all the same" {
     let r = empty()
     // There is nothing to send again yet.
     assert answer(mut r, "a", raw_at(address("b"), "a", 5, ""), T0)
-        == Applied { changed: [id_of("a")], new_id: .Some(id_of("9")) }
+        == Applied { changed: [id_of("a")], new_id: .Some(id_of("9")), moved: [a_is_new_at(address("b"))] }
     r.publish_own(own_of("a"), WALL, T0)
     assert shown(r, T0) == "9 available, a available"
 }
@@ -194,7 +194,7 @@ test "before our first entry the answer of a clone is a conflict all the same" {
 test "same url later than 15 minutes after our start is a conflict" {
     let r = published()
     let applied = receive_one(mut r, raw_of("a", WALL + DAY_MS), T0 + STALE_NS + 1)
-    assert applied == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")) }
+    assert applied == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")), moved: [a_is_new_at(address("a"))] }
     assert r.own_id == id_of("9")
 }
 
@@ -202,7 +202,7 @@ test "a different url is a conflict: new ID, warning, and the old one is an ordi
     let r = published()
     let other = raw_at(address("b"), "a", WALL + DAY_MS, "")
     let applied = receive_one(mut r, other, T0)
-    assert applied == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")) }
+    assert applied == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")), moved: [a_is_new_at(address("b"))] }
     assert r.view(T0).warnings == [Warning.TakenId { old_id: id_of("a"), url: address("b") }]
     // Our entry has the new ID, the time of day and the services it had.
     let ours = decode(raw_in(r, "9"))?
@@ -224,6 +224,23 @@ test "an older entry of ours is ignored, and so is the same one" {
     assert raw_in(r, "a") == ours
 }
 
+test "a server is new at an address when it did not give it before" {
+    let r = published()
+    let there = address("c")
+    let first = receive(mut r, [raw_of("b", 5), raw_at(there, "b", 6, "")], T0)
+    // One message can have several versions.
+    assert first.moved == [
+        Moved { id: id_of("b"), before: .None, url: address("b") }, Moved { id: id_of("b"), before: .Some(address("b")), url: there.clone() },
+    ]
+    // Neither an older entry nor a rise is a move, and nor is other content.
+    for raw in [raw_of("b", 4), raw_at(there, "b", 7, ""), raw_at(there, "b", 8, json(",'name':'server-b'"))] {
+        assert receive_one(mut r, raw, T0).moved.is_empty()
+    }
+}
+
+/// The ID that was ours belongs to the server at this address.
+fn a_is_new_at(url: str) -> Moved { Moved { id: id_of("a"), before: .None, url: url.clone() } }
+
 /// An answer from `from` with this entry arrives.
 fn answer(mut r: Registry, from: str, raw: str, now: u64) -> Applied {
     let Entries { entries, .. } = decode_all([raw.clone()])
@@ -238,7 +255,7 @@ test "an answer whose writer has our ID and a different url is always a conflict
     // Neither does our own answer, or a request: its receiver decides, or both would change.
     assert answer(mut r, "a", raw_of("a", 5), T0) == Applied {}
     assert receive_one(mut r, clone, T0) == Applied {}
-    assert answer(mut r, "a", clone, T0) == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")) }
+    assert answer(mut r, "a", clone, T0) == Applied { changed: [id_of("a")], resend_own: true, new_id: .Some(id_of("9")), moved: [a_is_new_at(address("b"))] }
     // The old ID has the entry of the clone, although ours had a higher time.
     assert raw_in(r, "a") == clone
 }

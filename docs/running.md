@@ -53,6 +53,19 @@ The dashboard keeps its ID and the addresses of other dashboards in `/data/state
 - A file that cannot be read is kept as `state.json.corrupt`, and the dashboard starts as a new server.
 - With `--read-only`, the container also needs `--tmpfs /run`, or `tmpfs: /run` in Compose. Otherwise the subcommands `forget` and `debug` do not work.
 
+## Connect it to other dashboards
+
+`PEERS` has the addresses of other dashboards, separated by commas:
+
+```sh
+-e PEERS=http://dashboard.server-b.example.lan,http://dashboard.server-c.example.lan
+```
+
+- One address is enough. The dashboards tell each other about the rest, and it is also enough when only one of two servers names the other.
+- The same `PEERS` may be used on all servers. A dashboard recognises its own address and skips it.
+- The names have to be known inside the container. `.local` names do not work, and sometimes the container needs `--dns`.
+- The log has a line when a dashboard answers for the first time, when it stops and when it comes back.
+
 ## Forget an address
 
 ```sh
@@ -67,7 +80,7 @@ This removes the address of another dashboard that was added in the page. The pa
 docker exec hereabouts /hereabouts debug
 ```
 
-This prints the ID and the address of the dashboard, every server it has heard of, and every address it sends to with the last outcome. The page shows only its own server so far (#12), and the dashboard does not send by itself yet (#11), so an address is "not tried yet".
+This prints the ID and the address of the dashboard, every server it has heard of, and every address it sends to with the last outcome. An address is "not tried yet" when the dashboard has a better one for the same server. The page shows only its own server so far (#12).
 
 The same list as other dashboards get it, from any machine in the network:
 

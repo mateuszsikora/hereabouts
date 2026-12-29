@@ -1,0 +1,79 @@
+/// When to send (spec §5.1). One function per event, and `tick` says whether a round is due.
+/// Without a clock of its own: every `now` is a parameter, in nanoseconds of the monotonic clock.
+///
+/// Whoever sends asks `tick` again only after a round. So everything that happens during one is
+/// collected into one more, and nobody gets two requests at a time, as far as we know which addresses
+/// belong to one server (spec §5.3).
+namespace hereabouts.exchange
+
+const HEARTBEAT_NS: u64 = 5 * MINUTE_NS
+
+/// Between two rounds because of an opened page.
+const PAGE_EVERY_NS: u64 = 10_000_000_000
+
+@derive(Copy)
+struct Schedule {
+    /// The start is the first heartbeat.
+    priv next_heartbeat: u64,
+    priv last_heartbeat: u64,
+    /// Something is to be sent at once,
+    priv due: bool = false,
+    /// and our own entry gets the time of now before that.
+    priv stamp: bool = false,
+    priv page_due: bool = false,
+    /// The last round because of an opened page.
+    priv page_sent: Option<u64> = .None,
+}
+
+/// One message to everyone.
+@derive(Copy, Eq, Show)
+struct Round {
+    /// Our own entry gets the time of now first.
+    stamp: bool,
+    /// Every dead address is tried (spec §5.2).
+    is_heartbeat: bool,
+    /// When the last heartbeat was, which can be this round. An address that failed since then has to
+    /// wait for the next one, or for a message of its server (spec §5.2).
+    last_heartbeat: u64,
+}
+
+fn Schedule.new(now: u64) -> Schedule { Schedule { next_heartbeat: now, last_heartbeat: now } }
+
+/// Our own entry says something else than before.
+fn Schedule.own_changed(mut s: Schedule) {
+    s.due = true
+    s.stamp = true
+}
+
+/// The entries of a message were merged. Only new content is a reason to send, or that our own entry has
+/// to be sent again (spec §3.4). Otherwise messages would circle for ever.
+fn Schedule.merged(mut s: Schedule, applied: Applied) {
+    if !applied.changed.is_empty() || applied.resend_own { s.due = true }
+}
+
+/// Somebody opened the page. Soon after the last time this does nothing.
+fn Schedule.page_opened(mut s: Schedule, now: u64) {
+    if s.page_sent is .Some(sent) && since(sent, now) < PAGE_EVERY_NS { return }
+    s.page_due = true
+}
+
+/// The round to send now, when there is one.
+fn Schedule.tick(mut s: Schedule, now: u64) -> Option<Round> {
+    let heartbeat = now >= s.next_heartbeat
+    if !heartbeat && !s.due && !s.page_due { return .None }
+    if heartbeat {
+        s.last_heartbeat = now
+        s.next_heartbeat = now + HEARTBEAT_NS
+    }
+    if s.page_due { s.page_sent = .Some(now) }
+    let round = Round { stamp: heartbeat || s.stamp || s.page_due, is_heartbeat: heartbeat, last_heartbeat: s.last_heartbeat }
+    s.due = false
+    s.stamp = false
+    s.page_due = false
+    .Some(round)
+}
+
+/// How long `tick` has nothing to say when nothing happens.
+fn Schedule.wait_ns(s: Schedule, now: u64) -> u64 {
+    if s.due || s.page_due { 0 } else { s.next_heartbeat.saturating_sub(now) }
+}

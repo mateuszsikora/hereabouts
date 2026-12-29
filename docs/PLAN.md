@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. `debug` shows that, because the page shows only this server before #12. The program sends nothing by itself before #11, and nothing adds an address before #11 and #12. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS` and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows, because the page shows only this server before #12. Nothing adds a manual address before #12. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -19,7 +19,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | File on disk, control socket, `forget` | #8 | exists |
 | Merging and availability | #9 | exists |
 | Exchange over HTTP, `debug` | #10 | exists |
-| When and where to send | #11 | planned |
+| When and where to send | #11 | exists |
 | Page of all servers, adding an address | #12 | planned |
 | Scenarios with containers | #13 | planned |
 | README and quick start | #14 | planned |
@@ -50,12 +50,12 @@ The page and the map can already show many servers, also stale, dead and truncat
 
 ### 3.1 Files of the program
 
-The files of #3 to #10 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #11 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
 | `package.blood`, `package.lock` | package and pinned toolchain | #3 |
-| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, follows Docker, logs what changed and moves changes that last to the settled list and publishes that one, opens the file on disk, stores a new ID after a conflict, answers subcommands on the control socket, and has the subcommand `healthcheck`; later also the other tasks and subcommands | #3 |
+| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, follows Docker, logs what changed and moves changes that last to the settled list and publishes that one, sends whenever `exchange/sender` says so, opens the file on disk, stores a new ID after a conflict and the learned addresses, answers subcommands on the control socket, and has the subcommand `healthcheck` | #3 |
 | `main_tests.blood` | tests of the routes, without a socket, of following a Docker that the test plays, of real servers on ports of their own that exchange their lists, of the log, and of the subcommands that `main` has. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
 | `config.blood` | checks the environment variables that `main` read, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 |
@@ -69,9 +69,9 @@ The files of #3 to #10 and #17 exist, the rest is planned. A directory is create
 | `store/` | `state` is what is kept and its JSON, `file` has it in memory and on disk, with the checks at start | #8 |
 | `control/` | `server` is the Unix socket with its routes, `forget` both sides of that subcommand; `debug` the report and the side that asks for it; `control_tests` covers all | #8, #10 |
 | `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |
-| `blood-lint.json` | allows public functions that only tests call, because nothing uses `exchange/client`, `Network.expire` and the functions of `store/` that add addresses yet; whichever of #11 and #12 comes last removes it | #9 |
-| `exchange/wire`, `exchange/network`, `exchange/server`, `exchange/client` | `wire` reads and writes messages and chooses what fits into one; `network` is the value behind the lock: the registry, the turn of every receiver and the last outcome of every address; `server` is the endpoint; `client` sends to one address, merges the answer and names the outcome. Its two halves, `prepare` and `finish`, are for a round that sends to many at once (#11) | #10 |
-| `exchange/schedule`, `exchange/targets` | when and where to send | #11 |
+| `blood-lint.json` | allows public functions that only tests call, because nothing uses `Registry.view` and `Store.add_manual` yet; #12 removes it | #9 |
+| `exchange/wire`, `exchange/network`, `exchange/server`, `exchange/client` | `wire` reads and writes messages and chooses what fits into one; `network` is the value behind the lock: the registry, the turn of every receiver and the last outcome of every address; `server` is the endpoint; `client` sends to one address, merges the answer and names the outcome | #10 |
+| `exchange/schedule`, `exchange/targets`, `exchange/sender` | `schedule` says when to send, and `targets` makes one list of addresses per server; `sender` takes the events, wakes the task in `main` and sends one round. `sender_tests` also has a network of several servers in simulated time | #11 |
 | `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, and `state-test.sh`, which tests the file, the subcommands and one message in containers. The tests of the instruction check are in `scripts/tests/` | #6, #8 |
 | `e2e/` | scenarios with containers | #13 |
 
@@ -83,16 +83,17 @@ These exist: `docs/`, `scripts/` with its tests, `.githooks/`, `.github/` with t
 
 ### 4.1 Server and tasks
 
-This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and all tasks except sending exist; no route uses the pool yet.
+This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and all tasks exist; no route uses the pool yet.
 
 - `http.BoundServer.run_on_signals` runs one poll loop. The fast routes, such as `/` and `/api/v1/exchange`, are answered on it from memory. They are an `http.App` layer, which `http.Exchange.FromApp` turns into the `http.Exchange` that the server needs; `http.Call.Loopback` tests an `http.App` without a socket.
 - A route that waits, such as `POST /peers`, has `http.BodyPlan.Worker` and runs in an `http.WorkerPool`, through `http.WorkerLane.FromPool`.
 - `/api/v1/exchange` stays off the pool, so that waiting handlers cannot starve it.
-- Background work is `fork`ed in the same `scope`: following Docker, storing a new ID, sending, and the control socket as a second server. That one has a poll loop of its own, so `forget` may wait there for the disk without delaying the page.
-- A round of requests runs in parallel with `http.Client.execute_all` and the reactor client, with `allow_http` and `allow_private_ips` switched on.
+- Background work is `fork`ed in the same `scope`: following Docker, storing a new ID and learned addresses, sending, and the control socket as a second server. That one has a poll loop of its own, so `forget` may wait there for the disk without delaying the page.
+- One task sends. Everything that is a reason to send is kept in one value behind a lock, `exchange.Sender`, and a channel with room for one wakes the task. So a handler never waits, and no event gets lost when the channel is full. The task asks for the next round only after the last one is over.
+- In a round every server has a task of its own with `http.Client.execute`, 128 at the same time at most, with `allow_http` and `allow_private_ips` switched on. `http.Client.execute_all` would let one slow name delay everybody ([ADR 0012](ADR/0012-one-task-per-server-in-a-round.md)).
 - Docker and the control socket are asked through a small HTTP client of our own (`unix.blood`), because `http.Client` cannot use a Unix socket. One reading of Docker takes 5 seconds at most, all its requests together, and one answer has 8 MiB at most. It runs next to the server, so a slow Docker does not delay the start, and a request for the page never waits for it.
 - One task follows the events and only says that something changed. A second one reads the list, after the stream is open, so that no change is lost between the two. Only when the stream cannot be opened does it try a reading without it, at the start and every 5 minutes (spec §2.7). It collects events for 200 ms before a reading. The stream has no limit on time; a Docker that is gone without closing it is noticed by the reading every 5 minutes. A failed reading opens the stream again too.
-- A third task looks every second whether a change has lasted long enough. The page and the exchange find both lists in `web.Own`: `lists.current` and `lists.settled`. The same task puts the settled list into our entry, at most a second later, and the first time not before Docker was asked for the name (`web.Own.name_pending`). It is the only one that publishes, so an older list cannot replace a newer one. `Network.publish` does nothing when the entry says the same already; when it does something is when #11 sends.
+- A third task looks twice a second whether a change has lasted long enough. The page and the exchange find both lists in `web.Own`: `lists.current` and `lists.settled`. The same task puts the settled list into our entry at once, and the first time not before Docker was asked for the name (`web.Own.name_pending`). It is the only one that publishes, so an older list cannot replace a newer one. `Network.publish` does nothing when the entry says the same already, and otherwise it is a reason to send.
 - The limits on size and time are the same for every request (spec §9.1), because the server has them in one place. The time runs from the connection or the last answer, so an idle connection ends after 5 seconds too.
 
 ### 4.2 Pure modules
@@ -103,7 +104,7 @@ Everything that decides something is a function of its parameters, without netwo
 
 - Shared state is behind `std.sync.Shared.new_mutex`. What is needed is copied under the lock, and rendering and decoding happen outside it, so that a slow client never holds it.
 - What is kept on disk has two locks, one for the memory and one for the file. Writing can take seconds on an SD card, and only the lock of the file is held meanwhile. The newest state is always the last one written, and a state that the file has already is not written again.
-- The functions of `store/` that change something wait for the disk. They do not belong on the poll loop, which matters for `/api/v1/exchange`: a conflict there changes the ID in memory, and a task of its own looks every second whether the file has to follow.
+- The functions of `store/` that change something wait for the disk. They do not belong on the poll loop, which matters for `/api/v1/exchange`: a conflict or a new server there changes only the memory, and a task of its own looks every second whether the file has to follow. It also forgets servers after 7 days.
 - Everything about other servers is one value behind one lock, `exchange.Network`. A message is decoded before that lock and written after it.
 - Every wait and every age uses the monotonic clock. The wall clock is used only for our own `time` (spec §3.3).
 

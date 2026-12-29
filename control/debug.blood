@@ -86,7 +86,7 @@ priv fn address_lines(s: Situation) -> Vec<str> {
             continue
         }
         let when = ago(s.now.saturating_sub(tried.at) / SECOND_NS)
-        lines.push("    ${outcome_text(tried.outcome)}, $when")
+        lines.push("    ${tried.outcome.text()}, $when")
         if tried.answered is .Some(id) { lines.push("    last answer from $id") }
     }
     lines
@@ -95,16 +95,6 @@ priv fn address_lines(s: Situation) -> Vec<str> {
 priv fn add_source(mut sources: Map<str, Vec<str>>, url: str, source: str) {
     if (sources.get_cloned(url) ?? []).contains(source) { return }
     sources.push_entry(url.clone(), source.clone())
-}
-
-priv fn outcome_text(outcome: hereabouts.exchange.Outcome) -> str {
-    match outcome {
-        .Ok { .. } => "ok",
-        .RedirectsToHttps => "redirects to https: set HTTPS_METHOD=noredirect on that dashboard",
-        .IncompatibleVersion => "a dashboard with an incompatible version",
-        .NotADashboard => "something answers, but it is not a dashboard",
-        .Unreachable { reason } => "unreachable: $reason",
-    }
 }
 
 priv fn ago(seconds: u64) -> str {

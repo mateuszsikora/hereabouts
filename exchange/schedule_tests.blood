@@ -1,0 +1,101 @@
+namespace hereabouts.exchange
+
+const START: Round = Round { stamp: true, is_heartbeat: true, last_heartbeat: T0 }
+
+/// A server that sent its first round at `T0`.
+fn started() -> Schedule {
+    let s = Schedule.new(T0)
+    let _ = s.tick(T0)
+    s
+}
+
+test "the start is a round at once, and then nothing happens until the heartbeat" {
+    let s = Schedule.new(T0)
+    assert s.wait_ns(T0) == 0
+    assert s.tick(T0) == .Some(START)
+    assert s.tick(T0).is_none()
+    assert s.wait_ns(T0) == HEARTBEAT_NS && s.wait_ns(T0 + MINUTE_NS) == HEARTBEAT_NS - MINUTE_NS
+    assert s.tick(T0 + HEARTBEAT_NS - 1).is_none()
+    assert s.tick(T0 + HEARTBEAT_NS) == .Some(Round { stamp: true, is_heartbeat: true, last_heartbeat: T0 + HEARTBEAT_NS })
+    assert s.tick(T0 + HEARTBEAT_NS + 1).is_none()
+}
+
+test "ten minutes without changes are only heartbeats, one every 5 minutes" {
+    let s = started()
+    let beats: Vec<u64> = []
+    for second in 1..601 {
+        let now = T0 + second * SECOND_NS
+        if s.tick(now) is .Some(round) {
+            assert round.last_heartbeat == now
+            beats.push(second)
+        }
+    }
+    assert beats == [300, 600]
+}
+
+test "every event sends at once, and only our own events give our entry a new time" {
+    let news: Vec<Applied> = [Applied { changed: ["b"] }, Applied { resend_own: true }]
+    let now = T0 + MINUTE_NS
+    for applied in news {
+        let s = started()
+        s.merged(applied)
+        assert s.wait_ns(now) == 0
+        assert s.tick(now) == .Some(Round { stamp: false, is_heartbeat: false, last_heartbeat: T0 })
+        assert s.tick(now).is_none()
+    }
+    let s = started()
+    s.own_changed()
+    assert s.wait_ns(now) == 0 && s.tick(now) == .Some(Round { stamp: true, is_heartbeat: false, last_heartbeat: T0 }) && s.tick(now).is_none()
+    let s = started()
+    s.page_opened(now)
+    assert s.wait_ns(now) == 0 && s.tick(now) == .Some(Round { stamp: true, is_heartbeat: false, last_heartbeat: T0 }) && s.tick(now).is_none()
+}
+
+test "a message without news is no reason to send" {
+    let s = started()
+    s.merged(Applied {})
+    assert s.tick(T0 + MINUTE_NS).is_none()
+}
+
+test "whatever happens during a round is one more round" {
+    let s = started()
+    // Nobody asks for the next round while this one is on its way.
+    for _ in 0..5 { s.merged(Applied { changed: ["b"] }) }
+    s.own_changed()
+    s.page_opened(T0 + SECOND_NS)
+    s.merged(Applied { changed: ["c"] })
+    assert s.tick(T0 + 5 * SECOND_NS) == .Some(Round { stamp: true, is_heartbeat: false, last_heartbeat: T0 })
+    assert s.tick(T0 + 5 * SECOND_NS).is_none()
+    // Also when it takes so long that a heartbeat is due.
+    s.merged(Applied { changed: ["b"] })
+    assert s.tick(T0 + 2 * HEARTBEAT_NS).is_some()
+    assert s.tick(T0 + 2 * HEARTBEAT_NS).is_none()
+}
+
+test "the page is opened 100 times in 5 seconds: one round" {
+    let s = started()
+    let rounds = 0u64
+    for i in 0..100 {
+        let now = T0 + MINUTE_NS + i * SECOND_NS / 20
+        s.page_opened(now)
+        if s.tick(now).is_some() { rounds += 1 }
+    }
+    assert rounds == 1
+    for second in 5..200 { assert s.tick(T0 + MINUTE_NS + second * SECOND_NS).is_none() }
+}
+
+test "an opened page sends again after 10 seconds, counted from when its round began" {
+    let s = started()
+    let first = T0 + MINUTE_NS
+    s.page_opened(first)
+    // A round was still running.
+    let sent = first + 4 * SECOND_NS
+    assert s.tick(sent).is_some()
+    s.page_opened(sent + PAGE_EVERY_NS - 1)
+    assert s.tick(sent + PAGE_EVERY_NS - 1).is_none()
+    s.page_opened(sent + PAGE_EVERY_NS)
+    assert s.tick(sent + PAGE_EVERY_NS).is_some()
+    // Changes do not wait for that.
+    s.own_changed()
+    assert s.tick(sent + PAGE_EVERY_NS + 1).is_some()
+}

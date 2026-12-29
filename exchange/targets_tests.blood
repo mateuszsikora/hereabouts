@@ -1,0 +1,249 @@
+namespace hereabouts.exchange
+
+/// The round in these tests is not a heartbeat. That was at `T0`, and now it is a minute later.
+const LATER: u64 = T0 + MINUTE_NS
+
+fn gives(digit: str, url: str) -> hereabouts.store.Learned { hereabouts.store.Learned { id: id_of(digit), url: url.clone() } }
+
+fn ok(digit: str) -> Outcome { .Ok { from: id_of(digit) } }
+
+/// Server `digit` answered here as expected at this time.
+fn worked(digit: str, at: u64) -> Tried {
+    Tried { outcome: ok(digit), at, answered: .Some(id_of(digit)), owner: .Some(id_of(digit)), worked_at: .Some(at) }
+}
+
+/// It answered although another one was expected.
+fn surprise(digit: str, at: u64) -> Tried { Tried { worked_at: .None, ..worked(digit, at) } }
+
+fn ourselves(at: u64) -> Tried { Tried { outcome: ok("a"), at, answered: .Some(id_of("a")), is_ourselves: true } }
+
+fn failed_at(at: u64, before: Option<Tried>) -> Tried {
+    let last = before ?? Tried { outcome: .NotADashboard, at: 0, answered: .None }
+    Tried { outcome: .Unreachable { reason: "no connection" }, at, began: at, is_ourselves: false, ..last.clone() }
+}
+
+const IP: str = "http://192.0.2.10"
+const OTHER_IP: str = "http://192.0.2.11"
+/// The same as `address("b")` and `address("c")`.
+const NAME_B: str = "http://dash-b.example.lan"
+const NAME_C: str = "http://dash-c.example.lan"
+
+struct Case {
+    what: str,
+    peers: Vec<str> = [],
+    manual: Vec<str> = [],
+    learned: Vec<hereabouts.store.Learned> = [],
+    tried: Vec<(str, Tried)> = [],
+    /// The digit of a server that wrote to us, and when.
+    heard: Vec<(str, u64)> = [],
+    /// The digit of a server, and the address that it gave before.
+    left: Vec<(str, str)> = [],
+    now: u64 = LATER,
+    last_heartbeat: u64 = T0,
+    /// Per server: the digit of the expected one or `?`, and the addresses in their order.
+    expected: Vec<str>,
+}
+
+fn Case.run(c: Case) -> Vec<str> {
+    let tried: Map<str, Tried> = Map.new()
+    for (url, last) in c.tried { tried.insert(url.clone(), last.clone()) }
+    let heard: Map<str, u64> = Map.new()
+    for (digit, at) in c.heard { heard.insert(id_of(digit), at) }
+    let left: Map<str, str> = Map.new()
+    for (digit, url) in c.left { left.insert(url.clone(), id_of(digit)) }
+    let known = KnownAddresses { heard, left, own_url: address("a"), peers: c.peers.clone(), manual: c.manual.clone(), learned: c.learned.clone() }
+    [
+        "${match one.expected { .Some(id) => id[0..1].clone(), .None => "?" }} ${std.text.join(one.urls, " ")}"
+        for one in targets(known, tried, Round { stamp: false, is_heartbeat: c.last_heartbeat == c.now, last_heartbeat: c.last_heartbeat }, c.now)
+    ]
+}
+
+test "from the known addresses to one list per server" {
+    let cases: Vec<Case> = [
+        Case { what: "nobody", expected: [] },
+        Case {
+            what: "all sources, without our own address and without repetitions",
+            peers: [address("a"), NAME_B, IP], manual: [NAME_B, NAME_C, address("a")], learned: [gives("b", NAME_B), gives("d", address("d"))],
+            expected: ["b $NAME_B", "d ${address("d")}", "? $IP", "? $NAME_C"],
+        },
+        Case {
+            what: "two IDs with one address are one request",
+            learned: [gives("b", NAME_B), gives("c", NAME_B)], expected: ["b $NAME_B"],
+        },
+        Case {
+            what: "the address by hand and the name: the one that worked last",
+            peers: [IP], learned: [gives("b", NAME_B)], tried: [(IP, worked("b", T0 + 2)), (NAME_B, worked("b", T0 + 1))],
+            expected: ["b $IP $NAME_B"],
+        },
+        Case {
+            what: "the same the other way round",
+            peers: [IP], learned: [gives("b", NAME_B)], tried: [(IP, worked("b", T0 + 1)), (NAME_B, worked("b", T0 + 2))],
+            expected: ["b $NAME_B $IP"],
+        },
+        Case {
+            what: "one that never worked comes after one that did",
+            peers: [IP], learned: [gives("b", NAME_B)], tried: [(IP, worked("b", T0 + 1))], expected: ["b $IP $NAME_B"],
+        },
+        Case {
+            what: "the address moved to c, and b keeps its name",
+            peers: [IP], learned: [gives("b", NAME_B), gives("c", NAME_C)],
+            tried: [(IP, surprise("c", T0 + 9)), (NAME_C, worked("c", T0 + 1))], expected: ["b $NAME_B", "c $NAME_C $IP"],
+        },
+        Case {
+            what: "a dead address waits for the heartbeat",
+            peers: [IP], manual: [NAME_C], tried: [(IP, failed_at(T0 + 1, .None))], expected: ["? $NAME_C"],
+        },
+        Case {
+            what: "and is tried with it, also when it failed a moment before",
+            peers: [IP], tried: [(IP, failed_at(LATER - 1, .None))], last_heartbeat: LATER, expected: ["? $IP"],
+        },
+        Case {
+            what: "a dead address that the last heartbeat did not need is still there as the second one",
+            peers: [IP], learned: [gives("b", NAME_B)], tried: [(IP, worked("b", T0 + 5)), (NAME_B, failed_at(T0 - 5, .None))],
+            expected: ["b $IP $NAME_B"],
+        },
+        Case {
+            what: "with a heartbeat a dead address of a server with a better one is on its own, for whoever gives it",
+            peers: [IP, OTHER_IP], learned: [gives("b", NAME_B), gives("c", NAME_C)], last_heartbeat: LATER,
+            tried: [
+                (IP, worked("b", T0 + 5)), (NAME_B, failed_at(T0 + 5, .Some(worked("b", T0 - 9)))),
+                (OTHER_IP, failed_at(T0 + 5, .Some(worked("b", T0 - 9)))), (NAME_C, failed_at(T0 + 5, .Some(surprise("b", T0 - 9)))),
+            ],
+            expected: ["b $NAME_B", "? $OTHER_IP", "b $IP", "c $NAME_C"],
+        },
+        Case {
+            what: "a dead address of a server that wrote to us after the request began",
+            peers: [IP], learned: [gives("b", NAME_B)], heard: [("b", T0 + 6)],
+            tried: [(NAME_B, failed_at(T0 + 5, .None)), (IP, failed_at(T0 + 5, .Some(worked("b", T0 - 9))))], expected: ["b $IP $NAME_B"],
+        },
+        Case {
+            what: "but only one more request, and not because of what another server wrote",
+            peers: [IP], learned: [gives("b", NAME_B)], heard: [("b", T0 + 4), ("c", T0 + 9)],
+            tried: [(NAME_B, failed_at(T0 + 5, .None)), (IP, failed_at(T0 + 5, .Some(worked("b", T0 - 9))))], expected: [],
+        },
+        Case {
+            what: "the address that b gives led to c, and b wrote to us",
+            learned: [gives("b", NAME_B), gives("c", NAME_C)], heard: [("b", T0 + 6)],
+            tried: [(NAME_B, failed_at(T0 + 5, .Some(surprise("c", T0 - 9)))), (NAME_C, worked("c", T0 + 1))],
+            expected: ["b $NAME_B", "c $NAME_C"],
+        },
+        Case {
+            what: "of the dead ones, the one that worked last is the first",
+            peers: [IP], learned: [gives("b", NAME_B)], last_heartbeat: LATER,
+            tried: [(NAME_B, failed_at(T0 + 5, .Some(worked("b", T0 - 9)))), (IP, failed_at(T0 + 5, .Some(worked("b", T0 - 8))))],
+            expected: ["b $IP $NAME_B"],
+        },
+        Case {
+            what: "an address that b has just left, where it answered last, has a request of its own",
+            learned: [gives("b", NAME_B)], left: [("b", IP)], tried: [(IP, worked("b", T0 + 1))], expected: ["b $NAME_B", "b $IP"],
+        },
+        Case { what: "the same when it was never tried", learned: [gives("b", NAME_B)], left: [("b", IP)], expected: ["b $NAME_B", "b $IP"] },
+        Case {
+            what: "but not when nobody answers there, or another server does, or ourselves",
+            learned: [gives("b", NAME_B)], left: [("b", IP), ("b", OTHER_IP), ("b", NAME_C), ("b", address("a"))],
+            tried: [(IP, failed_at(T0 + 1, .Some(worked("b", T0)))), (OTHER_IP, surprise("c", T0 + 1)), (NAME_C, ourselves(T0 + 1))],
+            expected: ["b $NAME_B"],
+        },
+        Case {
+            what: "one that b has left and that is still in a list is one of its addresses",
+            peers: [IP], learned: [gives("b", NAME_B)], left: [("b", IP)], tried: [(IP, worked("b", T0 + 1))], expected: ["b $IP $NAME_B"],
+        },
+        Case {
+            what: "ourselves within the hour",
+            peers: [IP], tried: [(IP, ourselves(T0))], now: T0 + ASK_AGAIN_NS - 1, last_heartbeat: T0 + ASK_AGAIN_NS - 1, expected: [],
+        },
+        Case { what: "ourselves after an hour", peers: [IP], tried: [(IP, ourselves(T0))], now: T0 + ASK_AGAIN_NS, expected: ["? $IP"] },
+        Case {
+            what: "nobody knows whether these are ourselves",
+            peers: [IP], tried: [(IP, Tried { outcome: ok("a"), at: T0 + 1, answered: .Some(id_of("a")) })], expected: ["? $IP"],
+        },
+        Case {
+            what: "the address that b gives leads to c",
+            learned: [gives("b", NAME_B), gives("c", NAME_C)], tried: [(NAME_B, surprise("c", T0)), (NAME_C, worked("c", T0 + 1))],
+            expected: ["c $NAME_C $NAME_B"],
+        },
+        Case {
+            what: "after an hour the message to c goes there, to see whether b has it back",
+            learned: [gives("b", NAME_B), gives("c", NAME_C)], tried: [(NAME_B, surprise("c", T0)), (NAME_C, worked("c", LATER))],
+            now: T0 + ASK_AGAIN_NS, expected: ["c $NAME_B $NAME_C"],
+        },
+        Case {
+            what: "and then c is asked by its own address again, also when that worked longer ago",
+            learned: [gives("b", NAME_B), gives("c", NAME_C)], tried: [(NAME_B, worked("c", LATER - 1)), (NAME_C, worked("c", T0 + 1))],
+            expected: ["c $NAME_C $NAME_B"],
+        },
+        Case {
+            what: "that is not for an address that nobody gives as its own",
+            peers: [IP], learned: [gives("c", NAME_C)], tried: [(IP, surprise("c", T0)), (NAME_C, worked("c", LATER))],
+            now: T0 + ASK_AGAIN_NS, expected: ["c $NAME_C $IP"],
+        },
+    ]
+    for one in cases { std.test.assert_eq(one.what, one.run(), one.expected) }
+}
+
+fn of_a(url: str, time: u64) -> str { raw_at(url, "a", time, json(",'name':'server-a'")) }
+
+test "what an answer says about who is behind an address" {
+    let n = network_of("a")
+    let ours = n.draft(.None, T0).message.servers[0].clone()
+    let time = time_in(n.registry, id_of("a"))
+    let cases: Vec<(str, str, Vec<str>, Writer)> = [
+        ("another server", "b", [raw_of("b", 1)], .Other),
+        ("another server without its entry, with an old one of ours", "b", [of_a(address("a"), 1)], .Other),
+        ("ourselves", "a", [ours], .Ourselves),
+        ("an older entry of ours", "a", [of_a(address("a"), time - 1)], .Ourselves),
+        ("our ID without an entry", "a", [raw_of("b", 1)], .Unclear),
+        ("our ID with a higher time", "a", [of_a(address("a"), time + 1)], .Unclear),
+        ("a clone", "a", [of_a(address("c"), 1)], .Other),
+    ]
+    for (what, from, raws, expected) in cases {
+        let copy = n.clone()
+        let sent = copy.finish(IP, copy.draft(.None, T0), ok(from), decode_all(raws), arrival(T0))
+        std.test.assert_eq(what, sent.writer, expected)
+        // The clone gave us a new ID (spec §3.4), and nothing else did.
+        assert (sent.applied.new_id.is_some()) == (what == "a clone")
+    }
+}
+
+test "a clone within a minute of the last reaction: nothing is decided" {
+    let n = network_of("a")
+    let clone = raw_at(address("c"), "a", 1, "")
+    // The registry reacts to this one, which says that our clock went back.
+    let _ = n.gets([raw_at(address("a"), "a", wall(T0) + 5, "")], T0)
+    let sent = n.finish(IP, n.draft(.None, T0), ok("a"), decode_all([clone.clone()]), arrival(T0 + 1))
+    assert sent.writer == .Unclear && !sent.is_new && sent.applied == Applied {}
+    let later = T0 + MINUTE_NS
+    assert n.finish(IP, n.draft(.None, later), ok("a"), decode_all([clone]), arrival(later)).writer == .Other
+}
+
+test "the log has one line when an outcome changes" {
+    let n = network_of("a")
+    let ours = n.draft(.None, T0).message.servers.clone()
+    let steps: Vec<(Outcome, Vec<str>, bool)> = [
+        (.Unreachable { reason: "no connection" }, [], true),
+        (.Unreachable { reason: "no connection" }, [], false),
+        // A machine that is off gives both.
+        (.Unreachable { reason: "no answer within 5 seconds" }, [], false),
+        (.NotADashboard, [], true), (.NotADashboard, [], false),
+        (ok("b"), [raw_of("b", 1)], true), (ok("b"), [raw_of("b", 1)], false),
+        (ok("c"), [raw_of("c", 1)], true),
+        // Ourselves are never worth a line.
+        (ok("a"), [], false), (ok("a"), ours, false),
+        (.Unreachable { reason: "no connection" }, [], true),
+    ]
+    for (outcome, raws, is_new) in steps {
+        assert n.finish(IP, n.draft(.None, T0), outcome, decode_all(raws), arrival(T0)).is_new == is_new
+    }
+}
+
+test "the addresses to keep: those of all entries, and those from the file without an entry for 7 days" {
+    let own = gives("a", address("a"))
+    let entries: Vec<hereabouts.store.Learned> = [gives("b", address("b")), gives("e", address("a"))]
+    let stored: Vec<hereabouts.store.Learned> = [
+        gives("b", IP), gives("c", address("c")), gives("d", address("a")), gives("a", OTHER_IP),
+    ]
+    // Not our own address, not our own ID, and of b only what its entry says now.
+    assert to_learn(entries, stored, own, 0) == [gives("b", address("b")), gives("c", address("c"))]
+    assert to_learn(entries, stored, own, 7 * DAY_NS - 1).len() == 2
+    assert to_learn(entries, stored, own, 7 * DAY_NS) == [gives("b", address("b"))]
+}
