@@ -20,8 +20,9 @@ const HEALTHCHECK_MS: u64 = 3000
 const HEALTHZ: u32 = 0
 const PAGE: u32 = 1
 const SERVERS: u32 = 2
-const STYLE: u32 = 3
-const SCRIPT: u32 = 4
+const SETTINGS_SAVED: u32 = 3
+const SETTINGS_SCRIPT: u32 = 4
+const DESIGN_FILE: u32 = 5
 
 /// Routes answered from memory. They run on the poll loop, so a handler here must never wait:
 /// a route that waits gets `http.BodyPlan.Worker` and an `http.WorkerHandler` (PLAN §4.1).
@@ -30,20 +31,27 @@ layer Routes.Memory(own: view Shared<Mutex<web.Own>>): http.App {
         b.add(.Get, "/healthz", HEALTHZ)?
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/api/v1/servers", SERVERS)?
-        b.add(.Get, "/style.css", STYLE)?
-        b.add(.Get, "/script.js", SCRIPT)?
+        b.add(.Get, "/settings", SETTINGS_SAVED)?
+        b.add(.Get, "/settings.js", SETTINGS_SCRIPT)?
+        b.add(.Get, "/designs/{design}/{file}", DESIGN_FILE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
         match req.route_id() {
-            PAGE => web.page_response(shown(own)),
+            PAGE => web.page_response(shown(own), web.choice_of(req)),
             SERVERS => web.servers_response(shown(own)),
-            STYLE => web.style_response(),
-            SCRIPT => web.script_response(),
+            SETTINGS_SAVED => web.settings_response(web.choice_sent(req)),
+            SETTINGS_SCRIPT => web.script_response(web.SETTINGS),
+            DESIGN_FILE => design_file(req.param(0) ?? "", req.param(1) ?? ""),
             _ => http.Response.text(200, "ok"),
         }
     }
+}
+
+fn design_file(id: str, file: str) -> http.Response {
+    let .Some(design) = web.design_named(id) else { return http.Response.status(404) }
+    design.file(file) ?? http.Response.status(404)
 }
 
 /// Copies under the lock and renders outside it, so that a slow client never holds it (PLAN §4.3).

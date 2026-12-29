@@ -352,9 +352,9 @@ All ages are measured with **our** monotonic clock, from the moment we saw the l
 ```
 server-a
   ● gallery       healthy   gallery.example.lan
-server-b  (you are here)
+server-b  you are here
   ● zigbee        running   zigbee.server-b.example.lan
-server-c  (offline, last seen 2 h ago)
+server-c  offline, last seen 2 h ago
   ○ notes         unknown   notes.example.lan
 
 [ address of another dashboard        ] [Add]
@@ -368,7 +368,8 @@ server-c  (offline, last seen 2 h ago)
 - Every address of a service is a link. The text is the address without the scheme, and the accessible name contains the name of the service. A pattern is shown as text, without a link.
 - There is no "remove" button. `forget` is for cleaning up (§8.8).
 - The page works without JavaScript, except for the refresh (§7.4).
-- It is light or dark, following the system, and readable at 320 px width without scrolling sideways.
+- It is light or dark, following the system unless the visitor chose one (§7.8), and readable at 320 px width without scrolling sideways.
+- Every design (§7.8) follows these rules. The sketch above is about the content, not the look.
 
 ### 7.2 Messages and warnings
 
@@ -382,9 +383,9 @@ server-c  (offline, last seen 2 h ago)
 
 - Names and addresses come from container labels and from other machines. They are treated as hostile, in the HTML and in the script.
 - Only `http` and `https` links are ever rendered.
-- The page makes no requests to other hosts: no fonts, no CDN, no images from outside.
-- `Content-Security-Policy` allows only our own style, script and requests, and has `frame-ancestors 'none'`.
-- The page and the API have `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
+- The page makes no requests to other hosts: no fonts, no CDN, no images from outside. The font comes from the dashboard itself.
+- `Content-Security-Policy` allows only our own style, scripts, font and requests, and has `frame-ancestors 'none'`.
+- The page and the API have `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. Only the font may be kept by the browser, for a day.
 - **Never `Referrer-Policy: no-referrer`.** With it, browsers send `Origin: null` with the form, and adding a server would stop working (§7.6).
 
 ### 7.4 Refresh and the page's API
@@ -448,6 +449,34 @@ server-c  (offline, last seen 2 h ago)
 - A missing `Origin` or `Origin: null` is refused with `403`.
 
 There is no login, but a web page somewhere on the internet must not be able to add a server through the visitor's browser.
+
+### 7.7 Map of the design Archipelago
+
+In this design a map stands next to the list, or above it on a narrow screen. It shows the list as a sea chart. A server is an island, a service is a light on it, and the beam of a lighthouse turns on the server that the page comes from.
+
+- It is an extra. Everything on it is in the list too, so it is hidden from screen readers and takes no focus. Without JavaScript, without WebGL 2 or in a browser that does not know the media query `scripting` the list has the whole page.
+- It is drawn from the list in the page and asks for nothing itself. It changes when the list changes.
+- A light that is on is healthy or running. One that blinks inside a ring is starting, a red diamond is unhealthy, an empty ring is stopped or unknown. A dead server is a grey island.
+- The same servers and services give the same islands on every dashboard and after every visit. A new one can move the others.
+- The name of an unhealthy service comes before other names. A name that would cover another one is left out, and pointing at the light shows it.
+- Pointing at a service in the list lights it up on the map, and the other way round. A click on a light opens the first address of the service. Dragging turns the map.
+- After 45 seconds without a touch, and in a hidden tab, nothing is drawn any more. With "reduce motion" in the system nothing moves by itself.
+
+### 7.8 Settings
+
+A visitor chooses a theme and a design in the settings, which are on the page in every design.
+
+| Setting | Choices |
+|---|---|
+| Theme | `system`, which is the default, `light`, `dark` |
+| Design | `archipelago`, which is the default (§7.7) |
+
+- The choice belongs to one browser and one dashboard. It is in the cookies `hereabouts-theme` and `hereabouts-design` for a year. The names say whose they are, because every program on the same host shares cookies, also on another port. Other visitors and other servers do not see it, and nothing is written to disk.
+- `GET /settings?theme=…&design=…` sets the cookies and answers `303` to `/`. What is missing stays as it was.
+- The page loads only the files of the chosen design. Those of the others are loaded when somebody chooses them.
+- An unknown word, in a cookie or in the address, counts as missing. The page never repeats it.
+- With JavaScript a choice holds at once: a theme without a reload, a design with one, and then the settings are still open. Without JavaScript there is a button "Save".
+- The page already comes in the chosen theme and design, so nothing flickers while it loads.
 
 ## 8. Configuration and disk
 

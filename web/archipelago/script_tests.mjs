@@ -1,4 +1,4 @@
-// Tests of the script in script.blood, with a small DOM of our own: `node --test web/script_tests.mjs`.
+// Tests of the scripts in script.blood and map.blood, with a small DOM of our own: `node --test web/*/*_tests.mjs`.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -6,7 +6,10 @@ import vm from "node:vm";
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
 const [, SCRIPT] = read("script.blood").match(/const SCRIPT: str = r##"(.*)"##/s);
-const ANSWER = read("testdata/servers.json");
+const [, MAP] = read("map.blood").match(/const MAP: str = r##"(.*)"##/s);
+const [, STYLE] = read("style.blood").match(/const STYLE: str = r##"(.*)"##/s);
+const [, SETTINGS] = read("../settings.blood").match(/const SETTINGS: str = r##"(.*)"##/s);
+const ANSWER = read("../testdata/servers.json");
 const [WARNINGS, SERVERS] = read("testdata/servers.html").split("\n");
 
 const escape = (text) =>
@@ -232,5 +235,89 @@ test("without an answer the list stays, and the page says that it is not up to d
     await page.wait(10000);
     await page.answer(ANSWER);
     assert.equal(page.outdated.textContent, "");
+  }
+});
+
+// The map draws with WebGL, which Node does not have. What it decides before that is tested here.
+function openMap({ scripting = true } = {}) {
+  const page = { contexts: 0 };
+  const root = { dataset: {} };
+  const context = vm.createContext({
+    document: {
+      documentElement: root,
+      getElementById: () => null,
+      createElement: (tag) => Object.assign(new Element(page, tag), { getContext: () => void (page.contexts += 1) }),
+    },
+    matchMedia: (query) => ({ matches: query === "(scripting: enabled)" && scripting }),
+  });
+  vm.runInContext(MAP, context);
+  return { ...context, root, page };
+}
+
+const server = (name, count, status = "available") => ({
+  name,
+  status,
+  services: Array.from({ length: count }, (_, i) => ({ name: `service-${i}`, state: "healthy" })),
+});
+
+test("without WebGL the list gets the whole page", () => {
+  const map = openMap();
+  assert.equal(map.page.contexts, 1);
+  assert.equal(map.root.dataset.map, "none");
+});
+
+test("a browser that does not know the query of the style gets no map", () => {
+  const map = openMap({ scripting: false });
+  assert.equal(map.page.contexts, 0);
+  assert.equal(map.root.dataset.map, "none");
+  assert.ok(STYLE.includes("@media (scripting: enabled)"));
+});
+
+test("a very long list does not take for ever", () => {
+  let steps = 0;
+  const points = Array.from({ length: 1000 }, (_, i) => ({ x: i, z: 0 }));
+  openMap().spread(points, () => (steps += 1), () => {});
+  assert.ok(steps < 3e6, `${steps} steps`);
+});
+
+test("all scripts fit into one page", () => {
+  // In one page they share the names at the top level, so one that is there twice is an error.
+  assert.doesNotThrow(() => new vm.Script(`${SETTINGS}\n${SCRIPT}\n${MAP}`));
+});
+
+test("the same servers always give the same islands", () => {
+  const servers = [server("server-a", 9), server("server-b", 3), server("<b>", 1)];
+  const [first, second] = [openMap(), openMap()].map((map) => JSON.stringify(map.layIslands(servers)));
+  assert.equal(first, second);
+});
+
+test("islands are apart, and every light is on dry land", () => {
+  const map = openMap();
+  for (const counts of [[0], [1], [40], [9, 6, 3, 4], [6, 10, 14, 18, 22, 26], Array(12).fill(5)]) {
+    const islands = map.layIslands(counts.map((count, i) => server(`server-${i}`, count)));
+    for (const [i, one] of islands.entries()) {
+      assert.equal(one.lights.length, counts[i]);
+      for (const other of islands.slice(i + 1)) {
+        assert.ok(Math.hypot(one.x - other.x, one.z - other.z) > one.radius + other.radius);
+      }
+      for (const light of one.lights) assert.ok(map.heightAt(light.x, light.z, islands)[0] > 0, `${counts}: ${light.service.name}`);
+    }
+  }
+});
+
+test("nothing breaks the land: no servers, equal names, strange states", () => {
+  const map = openMap();
+  assert.ok(map.heightAt(0, 0, map.layIslands([]))[0] < 0);
+  assert.ok(map.reach([]) > 0);
+  const twins = map.layIslands([server("raspberrypi", 2), server("raspberrypi", 2)]);
+  assert.ok(Math.hypot(twins[0].x - twins[1].x, twins[0].z - twins[1].z) > twins[0].radius + twins[1].radius);
+  for (const state of ["stopped", "unknown", "", "constructor", "__proto__"]) assert.equal(map.lightKind(state), 3);
+  assert.ok(Number.isFinite(map.heightAt(0, 0, map.layIslands([server("server-a", 1, "constructor")]))[1]));
+});
+
+test("the map finds each of its colours in the style, by day and by night", () => {
+  const [, names] = MAP.match(/const COLOURS = \[(.*?)\]/);
+  for (const [name] of names.matchAll(/\w+/g)) {
+    assert.equal([...STYLE.matchAll(new RegExp(`--${name}: #[0-9a-f]{6};`, "g"))].length, 3, name);
   }
 });

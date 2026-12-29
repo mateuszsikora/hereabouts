@@ -33,10 +33,12 @@ test "an unknown path is not found" {
     assert get("/page")?.status == 404
     assert get("/healthz/more")?.status == 404
     assert get("/api/v1/server")?.status == 404
+    assert get("/designs/archipelago/map")?.status == 404
+    assert get("/designs/other/style.css")?.status == 404
 }
 
 test "a known path with the wrong method names the right one" {
-    for path in ["/healthz", "/", "/api/v1/servers", "/style.css", "/script.js"] {
+    for path in ["/healthz", "/", "/api/v1/servers", "/settings", "/settings.js", "/designs/archipelago/style.css"] {
         let answer = send(new_own(), http.ClientRequest.post("http://local$path"))?
         assert answer.status == 405
         assert answer.header("Allow") == .Some("GET, HEAD")
@@ -47,8 +49,10 @@ test "every route has its type and its content" {
     let cases = [
         ("/", "text/html; charset=utf-8", "<title>hereabouts</title>"),
         ("/api/v1/servers", "application/json", "\"name\":\"server-a\""),
-        ("/style.css", "text/css; charset=utf-8", "prefers-color-scheme: dark"),
-        ("/script.js", "text/javascript; charset=utf-8", "/api/v1/servers"),
+        ("/designs/archipelago/style.css", "text/css; charset=utf-8", "prefers-color-scheme: dark"),
+        ("/designs/archipelago/script.js", "text/javascript; charset=utf-8", "/api/v1/servers"),
+        ("/designs/archipelago/map.js", "text/javascript; charset=utf-8", "webgl2"),
+        ("/settings.js", "text/javascript; charset=utf-8", "/settings?"),
     ]
     for (path, content_type, content) in cases {
         let answer = get(path)?
@@ -58,8 +62,35 @@ test "every route has its type and its content" {
     }
 }
 
+fn get_with(path: str, cookies: str) -> http.ClientResponse fails { http.ClientError, http.InvalidHeader } {
+    send(new_own(), http.ClientRequest.get("http://local$path").with_header("Cookie", cookies)?)?
+}
+
+test "the page follows the cookies, and strange ones do no harm" {
+    for (cookies, theme) in [("hereabouts-theme=dark", "dark"), ("theme=dark; design=x", "system"), ("theme=dark; hereabouts-theme=light; hereabouts-design=archipelago", "light"), ("hereabouts-theme=\"><i>; hereabouts-design=x", "system"), ("", "system")] {
+        assert get_with("/", cookies)?.text()?.contains("<html lang=\"en\" data-theme=\"$theme\">")
+    }
+}
+
+test "the settings are saved in cookies, and what is missing or unknown stays" {
+    let cases = [
+        ("/settings?design=archipelago&theme=light", "hereabouts-theme=dark", "light"),
+        ("/settings", "hereabouts-theme=dark", "dark"),
+        ("/settings?theme=%22%0d%0aX:%20y", "hereabouts-theme=dark", "dark"),
+        ("/settings?theme=&design=other", "", "system"),
+    ]
+    for (path, cookies, theme) in cases {
+        let answer = get_with(path, cookies)?
+        assert answer.status == 303
+        assert answer.header("Location") == .Some("/")
+        assert answer.header("X") == .None
+        let rest = "; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly"
+        assert answer.headers.get_all("Set-Cookie") == ["hereabouts-design=archipelago$rest", "hereabouts-theme=$theme$rest"]
+    }
+}
+
 test "the headers of the page and the API" {
-    for path in ["/", "/api/v1/servers", "/style.css", "/script.js"] {
+    for path in ["/", "/api/v1/servers", "/settings", "/settings.js", "/designs/archipelago/style.css", "/designs/archipelago/script.js", "/designs/archipelago/map.js"] {
         let answer = get(path)?
         assert answer.header("X-Content-Type-Options") == .Some("nosniff")
         assert answer.header("Cache-Control") == .Some("no-store")
@@ -68,7 +99,7 @@ test "the headers of the page and the API" {
         assert !std.text.ascii_lower_str(answer.text()?).contains("referrer")
         // All of it: without one of the `'self'` the browser blocks the style, the script or its requests.
         assert answer.header("Content-Security-Policy")
-            == .Some("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+            == .Some("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     }
 }
 

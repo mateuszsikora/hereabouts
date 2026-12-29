@@ -1,0 +1,92 @@
+/// The HTML of the design Archipelago (spec §7.1, §7.7). `script.blood` builds the same elements
+/// after a refresh; `testdata/` is what both are tested against.
+///
+/// Names and addresses are hostile. `html"..."` escapes what stands in `$`.
+namespace hereabouts.web.archipelago
+
+fn page(shown: hereabouts.web.Servers, chosen: hereabouts.web.Choice) -> html.Html {
+    let theme = chosen.theme.id()
+    let settings = hereabouts.web.settings_html(chosen)
+    let warnings = warnings_html(shown)
+    let servers = servers_html(shown)
+    html"""
+        <!DOCTYPE html>
+        <html lang="en" data-theme="$theme">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>hereabouts</title>
+        <link rel="stylesheet" href="/designs/archipelago/style.css">
+        <script src="/settings.js" defer></script>
+        <script src="/designs/archipelago/script.js" defer></script>
+        <script src="/designs/archipelago/map.js" defer></script>
+        </head>
+        <body>
+        <div id="sheet">
+        <header><h1>hereabouts</h1>$settings</header>
+        <p id="outdated" role="status"></p>
+        <div id="warnings" role="status">$warnings</div>
+        <main id="servers">$servers</main>
+        </div>
+        </body>
+        </html>
+        """
+}
+
+fn warnings_html(shown: hereabouts.web.Servers) -> html.Html {
+    html.each(shown.warnings) { text => html"<p>$text</p>" }
+}
+
+fn servers_html(shown: hereabouts.web.Servers) -> html.Html {
+    html.each(shown.servers) { server => server_html(server) }
+}
+
+priv fn server_html(server: hereabouts.web.Server) -> html.Html {
+    let name = server.name.clone()
+    let heading = match hereabouts.web.link(server.url) {
+        .Some(url) => html"<a href=\"$url\">$name</a>",
+        .None => html"$name",
+    }
+    let text = hereabouts.web.note(server)
+    let note = if text.is_empty() { html"" } else { html" <span>$text</span>" }
+    let services = match server.services {
+        .None => html"",
+        .Some(list) if list.is_empty() => html"<p>${hereabouts.web.NO_SERVICES}</p>",
+        .Some(list) => {
+            let items = html.each(list) { service => service_html(service) }
+            // Safari forgets that a list without bullets is one, unless it has the role.
+            html"<ul role=\"list\">$items</ul>"
+        },
+    }
+    let cut = if server.truncated { html"<p>${hereabouts.web.TRUNCATED}</p>" } else { html"" }
+    let status = server.status.clone()
+    let own = if server.is_self { "true" } else { "false" }
+    html"<section data-status=\"$status\" data-self=\"$own\"><h2>$heading$note</h2>$services$cut</section>"
+}
+
+priv fn service_html(service: hereabouts.docker.Service) -> html.Html {
+    let links = html.each(service.urls) { address => address_html(service.name, address) }
+    let patterns = html.each(service.patterns) { pattern => html"<span>$pattern</span>" }
+    let name = service.name.clone()
+    let state = service.state.clone()
+    html"<li data-state=\"$state\"><span class=\"name\">$name</span><span class=\"state\">$state</span><span class=\"addresses\">$links$patterns</span></li>"
+}
+
+/// A bare address says little to somebody who hears it, so the name of the link has the service.
+priv fn address_html(service: str, address: str) -> html.Html {
+    let .Some(url) = hereabouts.web.link(address) else { return html"" }
+    let text = hereabouts.web.without_scheme(address)
+    let label = "$service: $text"
+    html"<a href=\"$url\" aria-label=\"$label\">$text</a>"
+}
+
+/// The files that the page loads from `/designs/archipelago/`.
+fn file(name: str) -> Option<http.Response> {
+    match name {
+        "style.css" => .Some(hereabouts.web.style_response(STYLE)),
+        "script.js" => .Some(hereabouts.web.script_response(SCRIPT)),
+        "map.js" => .Some(hereabouts.web.script_response(MAP)),
+        "font.woff2" => .Some(hereabouts.web.font_response(FONT)),
+        _ => .None,
+    }
+}

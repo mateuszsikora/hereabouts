@@ -1,0 +1,857 @@
+namespace hereabouts.web.archipelago
+
+/// Draws the list as a sea chart: a server is an island, a service is a light on it (ADR 0008).
+/// It is an extra. It reads the list that is already in the page and changes nothing there, so the
+/// page works the same without it. Names stay hostile here: they only ever become text.
+///
+/// `script.blood` runs in the same page, so the names at the top level must differ from its own.
+const MAP: str = r##""use strict";
+
+const SQUARES = 280;
+const TURN = Math.PI * 2;
+const TILT = 0.86;
+const LENS = Math.tan(0.24);
+const RISE_MS = 2200;
+// A page that nobody touches comes to rest, so that a tab that stays open costs nothing.
+const REST_MS = 45000;
+const COLOURS = ["paper", "deep", "shoal", "coast", "land", "peak", "contour", "lamp", "alarm", "accent"];
+
+/* The land: the same names give the same islands on every dashboard and after every visit. */
+
+function seededRandom(text) {
+  let seed = 2166136261;
+  for (const letter of text) seed = Math.imul(seed ^ letter.codePointAt(0), 16777619);
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function corner(x, y) {
+  let mixed = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+  mixed = Math.imul(mixed ^ (mixed >>> 13), 1274126177);
+  return ((mixed ^ (mixed >>> 16)) >>> 0) / 4294967296;
+}
+
+// Smooth noise from -1 to 1.
+function noise(x, y) {
+  const left = Math.floor(x);
+  const top = Math.floor(y);
+  const dx = x - left;
+  const dy = y - top;
+  const u = dx * dx * dx * (dx * (dx * 6 - 15) + 10);
+  const v = dy * dy * dy * (dy * (dy * 6 - 15) + 10);
+  const upper = corner(left, top) * (1 - u) + corner(left + 1, top) * u;
+  const lower = corner(left, top + 1) * (1 - u) + corner(left + 1, top + 1) * u;
+  return (upper * (1 - v) + lower * v) * 2 - 1;
+}
+
+function roughness(x, y, octaves) {
+  let sum = 0;
+  let size = 0.5;
+  for (let octave = 0; octave < octaves; octave += 1) {
+    sum += noise(x, y) * size;
+    [x, y] = [x * 1.62 - y * 1.18 + 7.3, x * 1.18 + y * 1.62 + 3.1];
+    size *= 0.5;
+  }
+  return sum;
+}
+
+// Moves points apart until each pair has its distance, and lets `keep` correct every point. With
+// hundreds of points there are fewer rounds, so that a very long list does not block the page.
+function spread(points, distance, keep) {
+  const pairs = (points.length * (points.length - 1)) / 2;
+  const rounds = Math.min(160, Math.ceil(2e6 / Math.max(1, pairs)));
+  for (let round = 0; round < rounds; round += 1) {
+    for (let i = 0; i < points.length; i += 1) {
+      for (let j = i + 1; j < points.length; j += 1) {
+        const [a, b] = [points[i], points[j]];
+        const dx = b.x - a.x || 0.001 * (j - i);
+        const dz = b.z - a.z;
+        const length = Math.sqrt(dx * dx + dz * dz);
+        const push = (distance(a, b) - length) / 2;
+        if (push <= 0) continue;
+        a.x -= (dx / length) * push;
+        a.z -= (dz / length) * push;
+        b.x += (dx / length) * push;
+        b.z += (dz / length) * push;
+      }
+    }
+    points.forEach(keep);
+  }
+}
+
+function layIslands(servers) {
+  const islands = servers.map((server) => {
+    const random = seededRandom(server.name);
+    const angle = random() * TURN;
+    const far = 1 + random() * 2;
+    const radius = 1 + 0.2 * Math.sqrt(server.services.length);
+    return { server, x: Math.cos(angle) * far, z: Math.sin(angle) * far, radius, shift: random() * 400 };
+  });
+  spread(islands, (a, b) => (a.radius + b.radius) * 1.34, (island) => {
+    island.x *= 0.985;
+    island.z *= 0.985;
+  });
+  const middle = (side) => {
+    const low = Math.min(...islands.map((island) => island[side] - island.radius));
+    const high = Math.max(...islands.map((island) => island[side] + island.radius));
+    return (low + high) / 2;
+  };
+  const [x, z] = islands.length ? [middle("x"), middle("z")] : [0, 0];
+  for (const island of islands) {
+    island.x -= x;
+    island.z -= z;
+    island.lights = layLights(island);
+  }
+  return islands;
+}
+
+function layLights(island) {
+  const { services } = island.server;
+  const lights = services.map((service) => {
+    const random = seededRandom(`${island.server.name}/${service.name}`);
+    const angle = random() * TURN;
+    const far = 0.35 + 0.4 * random();
+    return { service, x: Math.cos(angle) * far, z: Math.sin(angle) * far };
+  });
+  const gap = 1.25 / Math.sqrt(services.length + 1);
+  spread(lights, () => gap, (light) => {
+    // Neither on the summit, where the name of the server is, nor in the sea.
+    const far = Math.hypot(light.x, light.z) || 1;
+    const right = Math.min(0.74, Math.max(0.3, far));
+    light.x *= right / far;
+    light.z *= right / far;
+    // Behind the summit the sign with the name would cover it.
+    light.z = Math.max(light.z, -0.42);
+    if (light.z < 0 && Math.abs(light.x) < 0.36) light.x += light.x < 0 ? -0.05 : 0.05;
+  });
+  for (const light of lights) {
+    light.x = island.x + light.x * island.radius;
+    light.z = island.z + light.z * island.radius;
+  }
+  return lights;
+}
+
+// The height above the sea, and how alive the nearest island is.
+function heightAt(x, z, islands) {
+  let sum = 0;
+  let nearest = -9;
+  let owner;
+  for (const island of islands) {
+    const dx = (x - island.x) / island.radius;
+    const dz = (z - island.z) / island.radius;
+    const far = Math.hypot(dx, dz);
+    let inland = 1 - far;
+    if (far < 2.4) inland += 0.36 * roughness(dx * 1.7 + island.shift, dz * 1.7, 4) * Math.min(1, far * 1.6);
+    sum += Math.exp(7 * inland);
+    if (inland > nearest) [nearest, owner] = [inland, island];
+  }
+  const inland = owner ? Math.log(sum) / 7 : -3;
+  const status = owner ? owner.server.status : "";
+  const life = status === "dead" ? 0 : status === "stale" ? 0.55 : 1;
+  if (inland <= 0) {
+    const swell = 0.09 * roughness(x * 0.55 + 90, z * 0.55, 2) * Math.min(1, -inland);
+    return [-0.62 * (1 - Math.exp(inland * 1.05)) + swell, life];
+  }
+  const dx = (x - owner.x) / owner.radius;
+  const dz = (z - owner.z) / owner.radius;
+  const ridge = 1 - Math.abs(roughness(dx * 2.1 - owner.shift, dz * 2.1 + 40, 4)) * 2.1;
+  const peak = 0.52 * Math.sqrt(owner.radius) * inland ** 1.35 * (0.42 + 0.95 * ridge);
+  return [Math.max(0.004, peak + 0.05 * inland), life];
+}
+
+function reach(islands) {
+  return Math.max(1.6, ...islands.map((island) => Math.hypot(island.x, island.z) + island.radius * 1.14));
+}
+
+/* The list in the page. */
+
+function readServers(place) {
+  const seen = new Map();
+  return Array.from(place.querySelectorAll("section"), (section) => {
+    const heading = section.querySelector("h2");
+    const title = heading.firstChild ? heading.firstChild.textContent : "";
+    // Two servers may have one name. Each still gets an island of its own.
+    seen.set(title, (seen.get(title) || 0) + 1);
+    return {
+      title,
+      name: seen.get(title) > 1 ? `${title} ${seen.get(title)}` : title,
+      link: section.querySelector("h2 a"),
+      self: section.dataset.self === "true",
+      status: section.dataset.status,
+      services: Array.from(section.querySelectorAll("li"), (row) => ({
+        row,
+        name: row.querySelector(".name").textContent,
+        state: row.dataset.state,
+        link: row.querySelector("a"),
+      })),
+    };
+  });
+}
+
+/* The drawing. */
+
+const LAND_VERTEX = `#version 300 es
+layout(location=0) in vec2 place;
+layout(location=1) in vec4 before;
+layout(location=2) in vec4 after;
+layout(location=3) in vec3 lit_before;
+layout(location=4) in vec3 lit_after;
+uniform mat4 view;
+uniform float rise, dawn, reach;
+out vec3 at;
+out vec2 slope;
+out vec3 lit;
+out float life;
+void main() {
+  // The middle comes out of the sea first.
+  float wait = min(length(place) / reach, 1.5) * .3;
+  float t = clamp((rise - wait) / .55, 0., 1.);
+  t = 1. - pow(1. - t, 3.);
+  vec4 now = mix(before, after, t);
+  at = vec3(place.x, now.x, place.y);
+  slope = now.yz;
+  life = now.w;
+  lit = mix(lit_before, lit_after, dawn);
+  gl_Position = view * vec4(at, 1.);
+}`;
+
+const LAND_FRAGMENT = `#version 300 es
+precision highp float;
+in vec3 at;
+in vec2 slope;
+in vec3 lit;
+in float life;
+uniform vec3 paper, deep, shoal, coast, land, peak, contour, lamp, alarm, accent;
+uniform float night, clock, reach, blink, beam;
+uniform vec4 spot;
+uniform vec3 own;
+out vec4 colour;
+
+float lines(float value, float width) {
+  float step_ = fwidth(value);
+  float off = abs(fract(value - .5) - .5) / max(step_, 1e-5);
+  return (1. - smoothstep(width - .5, width + .7, off)) * (1. - smoothstep(.22, .55, step_));
+}
+
+void main() {
+  float h = at.y;
+  float far = length(at.xz);
+  vec3 normal = normalize(vec3(-slope.x, 1., -slope.y));
+  float sun = dot(normal, normalize(vec3(-.62, .62, -.48)));
+  float steps_ = max(fwidth(h), 1e-5);
+  float ashore = smoothstep(-steps_, steps_, h);
+
+  // Depths have flat tints, one per contour, like on a printed chart.
+  float depth = max(-h, 0.);
+  float band = depth / .085;
+  float flat_ = (floor(band) + smoothstep(.5 - min(.5, fwidth(band)), .5 + min(.5, fwidth(band)), fract(band) * .5 + .25)) * .085;
+  vec3 sea = mix(shoal, deep, smoothstep(0., .5, flat_));
+  sea = mix(sea, contour, lines(band, .45) * mix(.3, .34, night) * exp(-depth * 2.2));
+  vec2 net = at.xz * .5;
+  sea = mix(sea, contour, max(lines(net.x, .4), lines(net.y, .4)) * .16);
+  // One slow wave leaves the coast.
+  float wave = depth / .3 - fract(clock * .11) * 1.5;
+  sea += (night > .5 ? shoal : vec3(-.06)) * exp(-wave * wave * 300.) * exp(-depth * 7.) * .55;
+
+  float high = clamp(h / .72, 0., 1.);
+  vec3 ground = mix(land, peak, smoothstep(.0, 1., high));
+  ground = mix(vec3(dot(ground, vec3(.3, .55, .15))), ground, .25 + .75 * life);
+  ground *= mix(mix(.72, .5, night), mix(1.13, 1.45, night), smoothstep(.1, 1., sun));
+  float major = lines(h / .24, .85);
+  ground = mix(ground, contour, max(lines(h / .048, .45) * .42, major * .72));
+  ground = mix(ground, paper, (1. - life) * .45);
+
+  vec3 seen = mix(sea, ground, ashore);
+  seen = mix(seen, coast, (1. - smoothstep(.7, 1.9, abs(h) / steps_)) * mix(.35, 1., life));
+
+  if (own.z > 0.) {
+    vec2 out_ = at.xz - own.xy;
+    float away = length(out_);
+    float along = dot(out_ / max(away, .001), vec2(cos(beam), sin(beam)));
+    float ray = smoothstep(.955, 1., along) * .55 + smoothstep(.994, 1., along) * .45;
+    ray *= exp(-away / reach * .9) * smoothstep(.05, .5, away) * own.z;
+    seen = night > .5 ? seen * (1. + ray * 2.4) + lamp * ray * .13 : mix(seen, vec3(1.), ray * .5);
+  }
+
+  float facing = .45 + .55 * clamp(sun + .35, 0., 1.);
+  float wet = mix(.5, 1., ashore);
+  vec3 shine = lamp * (lit.x + lit.y * blink) + alarm * lit.z * (.55 + .45 * blink);
+  seen += shine * facing * wet * mix(.03, .62, night);
+
+  vec2 off = at.xz - spot.xy;
+  float ring = length(off) / max(spot.z, .001);
+  seen += lamp * mix(.12, .55, night) * exp(-ring * ring * 2.) * spot.w;
+
+  // Bright lights next to each other stay yellow instead of turning into a white spot.
+  seen = mix(seen, seen / (1. + max(seen - .62, 0.) * .9), night);
+  seen = mix(seen, paper, smoothstep(1.25, 3.1, far / reach));
+  // Dark colours show steps on most screens. A little grain hides them.
+  seen += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 160.;
+  colour = vec4(seen, 1.);
+}`;
+
+const LIGHT_VERTEX = `#version 300 es
+layout(location=0) in vec3 place;
+layout(location=1) in vec2 kind;
+uniform mat4 view;
+uniform float dawn, scale;
+uniform vec3 chosen;
+out vec2 look;
+out float size;
+void main() {
+  gl_Position = view * vec4(place, 1.);
+  look = kind;
+  float near = 1. - smoothstep(.0, .02, distance(place.xz, chosen.xy));
+  size = (46. + 26. * near * chosen.z) * scale * dawn;
+  gl_PointSize = size;
+  // A point without a size would still be one pixel.
+  if (dawn < .02) gl_Position = vec4(2., 2., 2., 1.);
+}`;
+
+// The shapes differ too, not only the colours: full, blinking, a diamond, an empty ring.
+const LIGHT_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 look;
+in float size;
+uniform vec3 paper, contour, lamp, alarm, coast;
+uniform float night, clock, blink, scale;
+out vec4 colour;
+void main() {
+  vec2 p = (gl_PointCoord - .5) * size / scale;
+  float r = length(p);
+  float soft = .8 / scale;
+  float state = look.x;
+  vec3 on = mix(coast, mix(lamp, vec3(1.), .85), night);
+  float core = 0., halo = 0.;
+  vec3 tint = on;
+  if (state < .5) {
+    core = 1. - smoothstep(3.6 - soft, 3.6 + soft, r);
+    halo = exp(-r * r / 70.) * .75;
+  } else if (state < 1.5) {
+    core = (1. - smoothstep(3.6 - soft, 3.6 + soft, r)) * (.25 + .75 * blink);
+    core = max(core, 1. - smoothstep(soft, soft * 2., abs(r - 6.2)));
+    halo = exp(-r * r / 60.) * .6 * blink;
+  } else if (state < 2.5) {
+    tint = alarm;
+    core = 1. - smoothstep(5. - soft, 5. + soft, abs(p.x) + abs(p.y));
+    float wave = fract(clock * .5);
+    halo = exp(-r * r / 80.) * .7 + (1. - smoothstep(soft, soft * 2.5, abs(r - 6. - wave * 15.))) * (1. - wave) * .9;
+  } else {
+    tint = contour;
+    core = 1. - smoothstep(soft, soft * 2., abs(r - 3.8));
+  }
+  vec3 glow = state > 1.5 && state < 2.5 ? alarm : lamp;
+  // By day a light has a rim of paper, by night it shines on what is around it.
+  float rim = (1. - smoothstep(6.2, 7.2, r)) * (1. - night) * (state > .5 && state < 1.5 ? .0 : .8);
+  float solid = max(core, rim);
+  vec3 body = mix(paper, tint, core / max(solid, .001)) * solid;
+  float around = halo * (1. - solid) * mix(.35, .8, night);
+  colour = vec4(body + glow * around, solid + around * (1. - night));
+}`;
+
+function program(gl, vertex, fragment) {
+  const made = gl.createProgram();
+  for (const [kind, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(kind);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(made, shader);
+  }
+  gl.linkProgram(made);
+  if (!gl.getProgramParameter(made, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(made));
+  const places = new Map();
+  const at = (name) => {
+    if (!places.has(name)) places.set(name, gl.getUniformLocation(made, name));
+    return places.get(name);
+  };
+  return { made, at };
+}
+
+function bufferOf(gl, slot, size) {
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.enableVertexAttribArray(slot);
+  gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 0, 0);
+  return (data) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  };
+}
+
+// Dense in the middle, where the islands are, and wide apart towards the horizon.
+function gridLine(size) {
+  return Float32Array.from({ length: SQUARES + 1 }, (_, i) => {
+    const u = (i / SQUARES) * 2 - 1;
+    return size * 4.4 * u * (0.3 + 0.7 * u * u);
+  });
+}
+
+function landHeights(islands, line) {
+  const wide = SQUARES + 1;
+  const land = new Float32Array(wide * wide * 4);
+  for (let row = 0; row < wide; row += 1) {
+    for (let column = 0; column < wide; column += 1) {
+      const [height, life] = heightAt(line[column], line[row], islands);
+      land.set([height, 0, 0, life], (row * wide + column) * 4);
+    }
+  }
+  for (let row = 1; row < SQUARES; row += 1) {
+    for (let column = 1; column < SQUARES; column += 1) {
+      const i = (row * wide + column) * 4;
+      land[i + 1] = (land[i + 4] - land[i - 4]) / (line[column + 1] - line[column - 1]);
+      land[i + 2] = (land[i + 4 * wide] - land[i - 4 * wide]) / (line[row + 1] - line[row - 1]);
+    }
+  }
+  return land;
+}
+
+const LIT = { healthy: 0, running: 0, starting: 1, unhealthy: 2 };
+
+function lightKind(state) {
+  return Object.hasOwn(LIT, state) ? LIT[state] : 3;
+}
+
+function landLights(islands, line) {
+  const wide = SQUARES + 1;
+  const lit = new Float32Array(wide * wide * 3);
+  for (const { service, x, z } of islands.flatMap((island) => island.lights)) {
+    const kind = lightKind(service.state);
+    if (kind === 3) continue;
+    for (let row = 0; row < wide; row += 1) {
+      const dz = line[row] - z;
+      if (Math.abs(dz) > 0.9) continue;
+      for (let column = 0; column < wide; column += 1) {
+        const dx = line[column] - x;
+        const far = dx * dx + dz * dz;
+        if (far < 0.8) lit[(row * wide + column) * 3 + kind] += 0.75 * Math.exp(-far * 34) + 0.42 * Math.exp(-far * 7);
+      }
+    }
+  }
+  return lit;
+}
+
+// Column by column, as WebGL wants it. `shift` moves the middle to the part that the list leaves free.
+function viewOf({ yaw, tilt, away, x, z }, aspect, shift) {
+  const [sy, cy, st, ct] = [Math.sin(yaw), Math.cos(yaw), Math.sin(tilt), Math.cos(tilt)];
+  const right = [cy, 0, -sy];
+  const up = [-sy * st, ct, -cy * st];
+  const back = [sy * ct, st, cy * ct];
+  const move = (axis) => -(axis[0] * x + axis[2] * z);
+  const [near, far] = [away * 0.2, away * 6];
+  const [fx, fy] = [1 / (LENS * aspect), 1 / LENS];
+  const a = (far + near) / (near - far);
+  const b = (2 * far * near) / (near - far);
+  const view = [];
+  for (let i = 0; i < 3; i += 1) view.push(right[i] * fx - back[i] * shift, up[i] * fy, back[i] * a, -back[i]);
+  const depth = move(back) - away;
+  view.push(move(right) * fx - depth * shift, move(up) * fy, depth * a + b, -depth);
+  return view;
+}
+
+function startMap(list) {
+  // The style makes room for the map with this query. A browser that does not know it would put
+  // the list on top of the map.
+  if (!matchMedia("(scripting: enabled)").matches) throw new Error("no room for the map");
+  const root = document.documentElement;
+  const frame = document.createElement("div");
+  frame.id = "map";
+  // Everything here is in the list too, where a keyboard and a screen reader find it.
+  frame.setAttribute("aria-hidden", "true");
+  const canvas = document.createElement("canvas");
+  const names = document.createElement("div");
+  frame.append(canvas, names);
+  const gl = canvas.getContext("webgl2", { antialias: true, alpha: false, powerPreference: "low-power" });
+  if (!gl) throw new Error("no WebGL");
+
+  const landscape = program(gl, LAND_VERTEX, LAND_FRAGMENT);
+  const lantern = program(gl, LIGHT_VERTEX, LIGHT_FRAGMENT);
+  const ground = gl.createVertexArray();
+  gl.bindVertexArray(ground);
+  const setPlaces = bufferOf(gl, 0, 2);
+  const setBefore = bufferOf(gl, 1, 4);
+  const setAfter = bufferOf(gl, 2, 4);
+  const setLitBefore = bufferOf(gl, 3, 3);
+  const setLitAfter = bufferOf(gl, 4, 3);
+  const corners = new Uint32Array(SQUARES * SQUARES * 6);
+  for (let i = 0, row = 0; row < SQUARES; row += 1) {
+    for (let column = 0; column < SQUARES; column += 1, i += 6) {
+      const first = row * (SQUARES + 1) + column;
+      const below = first + SQUARES + 1;
+      corners.set([first, below, first + 1, first + 1, below, below + 1], i);
+    }
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, corners, gl.STATIC_DRAW);
+  const lamps = gl.createVertexArray();
+  gl.bindVertexArray(lamps);
+  const setLamps = bufferOf(gl, 0, 3);
+  const setKinds = bufferOf(gl, 1, 2);
+  gl.bindVertexArray(null);
+
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  // The choice of the visitor, or that of the system.
+  const isNight = () => (root.dataset.theme === "system" ? dark.matches : root.dataset.theme === "dark");
+  const camera = { yaw: 0, tilt: TILT, away: 12, x: 0, z: 0 };
+  let turned = { yaw: 0, tilt: 0 };
+  let pointer = { x: 0, y: 0 };
+  let islands = [];
+  let line = gridLine(1);
+  let size = 1;
+  let lit;
+  let shape = "";
+  let content = "";
+  let intro = true;
+  let relit = 0;
+  let onMap = false;
+  let signs = [];
+  let chosen = null;
+  let glow = 0;
+  let spotlight = { x: 0, z: 0 };
+  let marked = null;
+  let started = 0;
+  let clock = 0;
+  let energy = 1;
+  let touched = performance.now();
+  let last = 0;
+  let asked = 0;
+  let sorted = 0;
+  let colours;
+  let box = { width: 1, height: 1, panel: 0, scale: 1 };
+
+  const wake = () => {
+    if (!asked && !document.hidden) asked = requestAnimationFrame(draw);
+  };
+  const touch = () => {
+    touched = performance.now();
+    wake();
+  };
+
+  function readColours() {
+    const style = getComputedStyle(root);
+    colours = COLOURS.map((name) => {
+      const hex = style.getPropertyValue(`--${name}`).trim().slice(1);
+      return [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+    });
+    touch();
+  }
+
+  function measure() {
+    const { width, height } = frame.getBoundingClientRect();
+    // Beside the list the map has the rest of the window. Above it, it has all of its own box.
+    const beside = list.getBoundingClientRect().right;
+    const panel = beside < width * 0.75 ? beside : 0;
+    const scale = Math.min(devicePixelRatio || 1, 2, Math.sqrt(4e6 / Math.max(1, width * height)));
+    // The canvas gets its new size in `draw`: a new size empties it, and an empty one is black.
+    box = { width: Math.max(1, width), height: Math.max(1, height), panel, scale };
+    touch();
+  }
+
+  function read() {
+    const servers = readServers(list);
+    const address = (link) => (link ? link.getAttribute("href") : "");
+    const nextShape = JSON.stringify(servers.map((s) => [s.name, s.status, s.services.map((one) => one.name)]));
+    const nextContent = JSON.stringify([
+      nextShape,
+      servers.map((s) => [s.self, address(s.link), s.services.map((one) => [one.state, address(one.link)])]),
+    ]);
+    if (nextShape === shape) {
+      // The land stays. The rows of the list are new, so the islands and lights get theirs.
+      islands.forEach((island, i) => {
+        island.server = servers[i];
+        island.lights.forEach((light, j) => (light.service = servers[i].services[j]));
+      });
+      // Only a text such as "last seen" changed.
+      if (nextContent === content) return;
+    }
+    content = nextContent;
+    const now = performance.now();
+    if (nextShape !== shape) {
+      const old = islands;
+      islands = layIslands(servers);
+      intro = shape === "";
+      shape = nextShape;
+      size = reach(islands);
+      line = gridLine(size);
+      const wide = SQUARES + 1;
+      const places = new Float32Array(wide * wide * 2);
+      for (let i = 0; i < wide * wide; i += 1) places.set([line[i % wide], line[Math.floor(i / wide)]], i * 2);
+      setPlaces(places);
+      const before = landHeights(old, line);
+      // At first there is only the sea.
+      if (intro) for (let i = 0; i < before.length; i += 4) before[i] = Math.min(before[i], -0.3);
+      setBefore(before);
+      setAfter(landHeights(islands, line));
+      setLitBefore(landLights(old, line));
+      started = now;
+    } else {
+      // The other lights stay on.
+      intro = false;
+      setLitBefore(lit);
+    }
+    relit = intro && started === now ? now + RISE_MS * 0.55 : now;
+    lit = landLights(islands, line);
+    setLitAfter(lit);
+    const all = islands.flatMap((island) => island.lights);
+    for (const light of all) light.y = heightAt(light.x, light.z, islands)[0] + 0.02;
+    for (const island of islands) island.y = heightAt(island.x, island.z, islands)[0];
+    setLamps(new Float32Array(all.flatMap((light) => [light.x, light.y, light.z])));
+    setKinds(new Float32Array(all.flatMap((light) => [lightKind(light.service.state), 0])));
+    choose(null);
+    writeNames();
+    touch();
+  }
+
+  function writeNames() {
+    const sign = (kind, text, link, spot) => {
+      const made = document.createElement(link ? "a" : "span");
+      made.className = kind;
+      if (link) {
+        made.setAttribute("href", link.getAttribute("href"));
+        made.setAttribute("tabindex", "-1");
+        made.setAttribute("draggable", "false");
+      }
+      const label = document.createElement("b");
+      label.append(text);
+      made.append(label);
+      return { made, label, kind, ...spot };
+    };
+    const servers = islands.map((island) => {
+      const made = sign("server", island.server.title, island.server.link, { x: island.x, y: island.y, z: island.z, weight: 3 });
+      made.made.dataset.status = island.server.status;
+      if (island.server.self) {
+        made.made.dataset.self = "true";
+        const here = document.createElement("i");
+        here.append("you are here");
+        made.label.append(here);
+      }
+      return made;
+    });
+    const services = islands.flatMap((island) =>
+      island.lights.map((light) => {
+        const { name, link, state } = light.service;
+        const made = sign("light", name, link, { light, x: light.x, y: light.y, z: light.z, weight: lightKind(state) === 2 ? 2 : 1 });
+        made.made.dataset.state = state;
+        return made;
+      }),
+    );
+    signs = [...servers, ...services].sort((a, b) => b.weight - a.weight);
+    names.replaceChildren(...signs.map((one) => one.made));
+    for (const one of signs) {
+      const { width, height } = one.label.getBoundingClientRect();
+      // A sign stands on a pole, whose length is in the style.
+      const pole = one.light ? 0 : parseFloat(getComputedStyle(one.label).bottom);
+      Object.assign(one, { width, height, pole, shown: false });
+      if (!one.light) continue;
+      one.made.addEventListener("pointerenter", () => choose(one.light, true));
+      one.made.addEventListener("pointerleave", () => choose(null));
+    }
+    sorted = 0;
+  }
+
+  // The row in the list lights up without a new attribute: the refresh compares the attributes.
+  function mark(row) {
+    if (marked) marked.cancel();
+    marked = row ? row.animate([{ backgroundColor: "var(--hover)" }, { backgroundColor: "var(--hover)" }], { duration: 1, fill: "forwards" }) : null;
+  }
+
+  function choose(light, fromMap = false) {
+    mark(light && fromMap ? light.service.row : null);
+    onMap = Boolean(light) && fromMap;
+    if (light === chosen) return;
+    chosen = light;
+    sorted = 0;
+    touch();
+  }
+
+  function place(view, now) {
+    const { width, height, panel } = box;
+    const spots = signs.map((one) => {
+      const w = view[3] * one.x + view[7] * one.y + view[11] * one.z + view[15];
+      const x = ((view[0] * one.x + view[4] * one.y + view[8] * one.z + view[12]) / w + 1) / 2;
+      const y = (1 - (view[1] * one.x + view[5] * one.y + view[9] * one.z + view[13]) / w) / 2;
+      return [x * width, y * height];
+    });
+    signs.forEach((one, i) => {
+      one.made.style.transform = `translate(${spots[i][0].toFixed(1)}px, ${spots[i][1].toFixed(1)}px)`;
+    });
+    if (now - sorted < 220) return;
+    sorted = now;
+    // Names that would cover another one are left out; the light stays, and it can be pointed at.
+    const taken = signs.flatMap((one, i) => (one.light ? [[spots[i][0] - 6, spots[i][1] - 6, spots[i][0] + 6, spots[i][1] + 6, one]] : []));
+    const inOrder = signs.map((one, i) => [one, spots[i]]).sort(([a], [b]) => (b.light && b.light === chosen) - (a.light && a.light === chosen));
+    for (const [one, [x, y]] of inOrder) {
+      const top = one.light ? y - one.height / 2 : y - one.pole - one.height;
+      const areas = (one.light ? [x + 10, x - 10 - one.width] : [x - one.width / 2]).map((left) => [left - 3, top - 1, left + one.width + 3, top + one.height + 1, one]);
+      // What is broken always has its name, even over the light of a neighbour.
+      const blocks = (other) => other[4] !== one && (one.weight < 2 || other[4].named === other);
+      const free = areas.find(
+        (area) =>
+          area[0] > panel && area[2] < width && area[1] > 0 && area[3] < height &&
+          !taken.some((other) => blocks(other) && area[0] < other[2] && other[0] < area[2] && area[1] < other[3] && other[1] < area[3]),
+      );
+      const area = free || areas[0];
+      const shown = Boolean(free) || !one.light || one.light === chosen;
+      if (shown) one.named = area;
+      if (one.light) one.made.classList.toggle("left", area === areas[1]);
+      if (shown) taken.push(area);
+      if (shown !== one.shown) one.made.classList.toggle("shown", shown);
+      one.made.classList.toggle("chosen", Boolean(one.light) && one.light === chosen);
+      one.shown = shown;
+    }
+  }
+
+  function draw(now) {
+    asked = 0;
+    const step = Math.min(50, now - last);
+    last = now;
+    const still = calm.matches;
+    const rise = still ? 1 : Math.min(1, (now - started) / RISE_MS);
+    const dawn = still ? 1 : Math.min(1, Math.max(0, (now - relit) / 900));
+    // The lights and the names only wait for the land when the page opens.
+    const shining = intro ? dawn : 1;
+    const resting = still || now - touched > REST_MS;
+    // Whoever asked for less motion gets none, not even while it fades.
+    energy = still ? 0 : energy + ((resting ? 0 : 1) - energy) * Math.min(1, step / 900);
+    clock += (step / 1000) * energy;
+
+    const free = box.width - box.panel;
+    const wide = free / box.height;
+    const goal = {
+      yaw: turned.yaw + (still ? 0 : pointer.x * 0.1 + Math.sin(clock * 0.09) * 0.07),
+      tilt: TILT + turned.tilt + (still ? 0 : pointer.y * 0.05),
+      away: (size * 1.12) / (LENS * Math.min(wide, 1.12)),
+      x: chosen ? chosen.x * 0.22 : 0,
+      z: chosen ? chosen.z * 0.22 : 0,
+    };
+    // Nothing may slip away from under the pointer.
+    if (onMap) Object.assign(goal, camera);
+    let moving = 0;
+    for (const [key, value] of Object.entries(goal)) {
+      const change = (value - camera[key]) * (still || !step || now === started ? 1 : 1 - Math.exp(-step / 260));
+      camera[key] += change;
+      moving += Math.abs(change);
+    }
+    const light = chosen ? 1 : 0;
+    glow += (light - glow) * (still ? 1 : 1 - Math.exp(-step / 110));
+    if (chosen) spotlight = chosen;
+
+    const view = viewOf(camera, box.width / box.height, box.panel / box.width);
+    const blink = still ? 1 : 0.5 + 0.5 * Math.sin(clock * 3.4);
+    const [across, down] = [box.width, box.height].map((side) => Math.max(1, Math.round(side * box.scale)));
+    if (canvas.width !== across) canvas.width = across;
+    if (canvas.height !== down) canvas.height = down;
+    gl.viewport(0, 0, across, down);
+    gl.clearColor(...colours[0], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    for (const { made, at } of [landscape, lantern]) {
+      gl.useProgram(made);
+      COLOURS.forEach((name, i) => gl.uniform3fv(at(name), colours[i]));
+      gl.uniformMatrix4fv(at("view"), false, view);
+      for (const [name, value] of Object.entries({ night: isNight() ? 1 : 0, clock, rise, dawn, reach: size, blink, scale: box.scale })) {
+        gl.uniform1f(at(name), value);
+      }
+    }
+    const own = islands.find((island) => island.server.self);
+    gl.useProgram(landscape.made);
+    gl.uniform1f(landscape.at("beam"), clock * 0.42 + 0.6);
+    gl.uniform3f(landscape.at("own"), own ? own.x : 0, own ? own.z : 0, own ? shining * (still ? 1 : energy) : 0);
+    gl.uniform4f(landscape.at("spot"), spotlight.x, spotlight.z, 0.62, glow);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(ground);
+    gl.drawElements(gl.TRIANGLES, corners.length, gl.UNSIGNED_INT, 0);
+    gl.useProgram(lantern.made);
+    gl.uniform1f(lantern.at("dawn"), shining);
+    gl.uniform3f(lantern.at("chosen"), spotlight.x, spotlight.z, glow);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindVertexArray(lamps);
+    gl.drawArrays(gl.POINTS, 0, islands.reduce((sum, island) => sum + island.lights.length, 0));
+
+    names.classList.toggle("up", shining > 0);
+    place(view, now);
+    const busy = rise < 1 || dawn < 1 || energy > 0.004 || moving > 0.0005 || Math.abs(light - glow) > 0.004;
+    if (busy || now - sorted < 220 && sorted !== now) wake();
+  }
+
+
+  const rowLight = (event) => {
+    const row = event.target.closest ? event.target.closest("li") : null;
+    return islands.flatMap((island) => island.lights).find((one) => one.service.row === row) || null;
+  };
+  list.addEventListener("pointerover", (event) => choose(rowLight(event)));
+  list.addEventListener("pointerleave", () => choose(null));
+  list.addEventListener("focusin", (event) => choose(rowLight(event)));
+  list.addEventListener("focusout", () => choose(null));
+
+  let held = null;
+  let dragged = false;
+  frame.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    held = { x: event.clientX, y: event.clientY, ...turned };
+    dragged = false;
+  });
+  addEventListener("pointermove", (event) => {
+    if (event.pointerType === "mouse") {
+      pointer = { x: (event.clientX / innerWidth) * 2 - 1, y: (event.clientY / innerHeight) * 2 - 1 };
+    }
+    if (held) {
+      const [dx, dy] = [event.clientX - held.x, event.clientY - held.y];
+      if (Math.hypot(dx, dy) > 5) dragged = true;
+      if (dragged) turned = { yaw: held.yaw - dx * 0.006, tilt: Math.min(0.5, Math.max(-0.45, held.tilt + dy * 0.004)) };
+      frame.classList.toggle("dragged", dragged);
+    }
+    touch();
+  });
+  for (const end of ["pointerup", "pointercancel"]) {
+    addEventListener(end, () => {
+      held = null;
+      frame.classList.remove("dragged");
+    });
+  }
+  // Letting go of the map over a name is not a click on it.
+  frame.addEventListener("click", (event) => {
+    if (dragged) event.preventDefault();
+  });
+  addEventListener("keydown", touch);
+  addEventListener("scroll", touch, { passive: true });
+  document.addEventListener("visibilitychange", touch);
+  calm.addEventListener("change", touch);
+  dark.addEventListener("change", readColours);
+  new MutationObserver(readColours).observe(root, { attributeFilter: ["data-theme"] });
+  canvas.addEventListener("webglcontextlost", () => {
+    cancelAnimationFrame(asked);
+    asked = -1;
+    frame.remove();
+    root.dataset.map = "none";
+  });
+
+  document.body.prepend(frame);
+  readColours();
+  measure();
+  read();
+  new ResizeObserver(measure).observe(frame);
+  new MutationObserver(read).observe(list, { childList: true });
+  // The widths of the names change when the font is there.
+  document.fonts.ready.then(() => {
+    writeNames();
+    touch();
+  });
+}
+
+try {
+  startMap(document.getElementById("servers"));
+} catch {
+  // No WebGL, or not enough of it. The style then gives the list the whole page.
+  const frame = document.getElementById("map");
+  if (frame) frame.remove();
+  document.documentElement.dataset.map = "none";
+}
+"##

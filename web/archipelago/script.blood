@@ -1,6 +1,6 @@
-namespace hereabouts.web
+namespace hereabouts.web.archipelago
 
-/// Refreshes the page (spec §7.4). It builds the same elements as `web/page.blood`. What comes
+/// Refreshes the page (spec §7.4). It builds the same elements as `page.blood`. What comes
 /// from the API is hostile: it only ever becomes text, or an attribute through `setAttribute`.
 const SCRIPT: str = r##""use strict";
 
@@ -8,6 +8,7 @@ const EVERY_MS = 10000;
 const LIMIT_MS = 5000;
 const OUTDATED = "This page is not up to date: the dashboard does not answer.";
 const NO_SERVICES = "No services yet. A container appears here when it has the variable VIRTUAL_HOST, for example VIRTUAL_HOST=gallery.example.lan.";
+const TRUNCATED = "This list is not complete: the server has too many services.";
 
 let timer;
 let running;
@@ -66,10 +67,26 @@ function replace(place, children) {
 
 function serverElement(server) {
   const heading = element("h2", {}, isLink(server.url) ? element("a", { href: server.url }, server.name) : server.name);
-  if (server.self) heading.append(" ", element("span", {}, "(you are here)"));
-  const section = element("section", {}, heading);
+  const note = noteOf(server);
+  if (note) heading.append(" ", element("span", {}, note));
+  const section = element("section", { "data-status": server.status, "data-self": server.self === true }, heading);
   if (server.services) section.append(servicesElement(server.services));
+  if (server.truncated) section.append(element("p", {}, TRUNCATED));
   return section;
+}
+
+function noteOf(server) {
+  const seen = `last seen ${age(server.last_seen_seconds)} ago`;
+  if (server.self) return "you are here";
+  if (server.status === "stale") return seen;
+  return server.status === "dead" ? `offline, ${seen}` : "";
+}
+
+function age(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} days`;
 }
 
 function servicesElement(services) {
