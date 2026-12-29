@@ -4,7 +4,7 @@ This file is the source of truth for branches, commits, pull requests, labels an
 
 ## Setup
 
-You need Git, Bash and Python 3, for the program Blood (step 4), and for the tests of the page's script Node 20 or newer, without packages.
+You need Git, Bash and Python 3, for the program Blood (step 4), and for the tests of the page's script and for the demo Node 20 or newer, without packages.
 
 1. **Switch the hook on**, once per clone:
 
@@ -86,6 +86,17 @@ Outside a container there is usually no `/data`, so the log and the page warn th
 
 Ctrl-C stops the program, and `docker stop example-gallery` the container.
 
+## The demo
+
+The demo is the dashboard with a simulated network, as a website without a server. Its backend is the code of the program, compiled to WebAssembly. Besides the setup above it needs `wasm-ld`: `brew install lld` on macOS, `apt install lld` on Ubuntu. One command builds it into `demo/site`, a directory for any static server:
+
+```sh
+node demo/build.mjs
+python3 -m http.server --directory demo/site
+```
+
+Open <http://localhost:8000/>. This is also a way to work on a design without Docker: after a change in `web/`, build again and load the page again, with the cache switched off in the developer tools of the browser. Otherwise it can show the old files, even after Shift and reload.
+
 ## Branches
 
 `<type>/<issue>-<slug>`, for example `feat/4-read-services`.
@@ -114,8 +125,9 @@ Closes #4
 
 | Command | When |
 |---|---|
-| `blood check`, `blood lint`, `blood test` | after a change in the program |
+| `blood check`, `blood lint`, `blood test` | after a change in the program or `demo/` |
 | `node --test web/*_tests.mjs web/*/*_tests.mjs` | after a change in `web/` |
+| `node --test demo/*_tests.mjs` | after a change in `demo/` or in the program; it needs `wasm-ld` |
 | `python3 scripts/check-refs.py` | always; it reads files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
 | the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |

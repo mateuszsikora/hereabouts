@@ -321,6 +321,88 @@ test("a browser that does not know the query of the style gets no map", () => {
   assert.ok(STYLE.includes("@media (scripting: enabled)"));
 });
 
+// A map that draws into nothing, on a page whose style comes later than the script, as in WebKit.
+function drawMap(titles) {
+  const page = { styled: false, uniforms: [], listeners: {} };
+  const nothing = () => {};
+  class Part extends Element {
+    dataset = {};
+    style = {};
+    classes = new Set();
+    classList = {
+      add: (name) => this.classes.add(name),
+      toggle: (name, on) => (on ? this.classes.add(name) : this.classes.delete(name)),
+    };
+    addEventListener = nothing;
+    prepend = nothing;
+    getContext = () => gl;
+    getBoundingClientRect = () => ({ width: page.styled ? 5000 : 10, height: 20, right: 0 });
+  }
+  const gl = new Proxy({}, {
+    get: (_, name) => (name === "uniform3fv" ? (_place, colour) => page.uniforms.push(...colour) : () => ({})),
+  });
+  const part = (tag, ...content) => {
+    const made = new Part(page, tag);
+    made.append(...content);
+    return made;
+  };
+  const sections = titles.map((title) => {
+    const heading = part("h2", title);
+    heading.firstChild = { textContent: title };
+    return Object.assign(part("section"), {
+      dataset: { status: "available" },
+      querySelector: (selector) => (selector === "h2" ? heading : null),
+    });
+  });
+  const list = Object.assign(part("div"), { querySelectorAll: () => sections });
+  const root = part("html");
+  class Observer {
+    observe = nothing;
+  }
+  vm.runInNewContext(MAP, {
+    document: {
+      documentElement: root,
+      body: part("body"),
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => (id === "servers" ? list : null),
+      createElement: (tag) => {
+        const made = part(tag);
+        if (tag === "span") (page.signs ??= []).push(made);
+        return made;
+      },
+      addEventListener: nothing,
+    },
+    matchMedia: () => ({ matches: true, addEventListener: nothing }),
+    getComputedStyle: () => ({
+      getPropertyValue: () => (page.styled ? " #102030" : ""),
+      bottom: page.styled ? "30px" : "auto",
+    }),
+    addEventListener: (name, listener) => (page.listeners[name] = listener),
+    requestAnimationFrame: (run) => (page.draw = run),
+    performance: { now: () => 0 },
+    devicePixelRatio: 1,
+    ResizeObserver: Observer,
+    MutationObserver: Observer,
+  });
+  assert.equal(root.dataset.map, undefined);
+  return page;
+}
+
+test("the map reads the style again when that comes after the script", async () => {
+  const page = drawMap(["cellar", "garage"]);
+  await settled();
+  page.styled = true;
+  page.signs = [];
+  page.uniforms = [];
+  page.listeners.load();
+  await settled();
+  page.draw(1000);
+  assert.ok(page.uniforms.length > 0);
+  assert.ok(page.uniforms.every(Number.isFinite), "the colours");
+  // Two names of 5000 pixels do not have room next to each other.
+  assert.equal(page.signs.filter(({ classes }) => classes.has("shown")).length, 1, "the sizes of the names");
+});
+
 test("a very long list does not take for ever", () => {
   let steps = 0;
   const points = Array.from({ length: 1000 }, (_, i) => ({ x: i, z: 0 }));

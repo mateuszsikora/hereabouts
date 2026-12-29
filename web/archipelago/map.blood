@@ -884,9 +884,18 @@ function startMap(list) {
   new ResizeObserver(measure).observe(frame);
   new MutationObserver(read).observe(list, { childList: true });
   // The widths of the names change when the font is there.
-  document.fonts.ready.then(() => {
+  const awaitFont = () =>
+    document.fonts.ready.then(() => {
+      writeNames();
+      touch();
+    });
+  awaitFont();
+  // WebKit does not wait for the style before it runs a script. Then the colours and the sizes of the
+  // names were read without it. The names come first here, because they make the browser load the font.
+  addEventListener("load", () => {
+    readColours();
     writeNames();
-    touch();
+    awaitFont();
   });
 }
 

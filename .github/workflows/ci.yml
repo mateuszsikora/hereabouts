@@ -54,12 +54,48 @@ jobs:
       - name: tests of the page's scripts
         run: node --test web/*_tests.mjs web/*/*_tests.mjs
 
+      - name: wasm-ld for the demo
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends lld
+
+      - name: demo
+        run: node demo/build.mjs
+
+      - name: tests of the demo
+        run: node --test demo/*_tests.mjs
+
       # check-private.sh does not run here: the list of private terms must never leave its owner.
       - name: references
         run: python3 scripts/check-refs.py
 
       - name: tests of the scripts
         run: python3 -m unittest discover -s scripts/tests
+
+      # GitHub Pages works only for a public repository, so before that nothing is published.
+      - name: keep the demo for publishing
+        if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.private }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: demo/site
+
+  publish-demo:
+    name: publish the demo
+    needs: checks
+    if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    # Pages takes one deployment at a time.
+    concurrency: publish-demo
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   image:
     strategy:

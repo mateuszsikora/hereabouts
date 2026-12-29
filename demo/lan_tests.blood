@@ -1,0 +1,119 @@
+namespace hereabouts.demo
+
+const WORKSHOP: str = "dashboard.workshop.example.lan"
+
+/// What the page shows after so many seconds of the visit.
+fn page_after(seconds: u64, added: Vec<Added> = []) -> hereabouts.web.Servers { lan_at(plans(), seconds * 1000, added).shown() }
+
+fn statuses(shown: hereabouts.web.Servers) -> str { std.text.join(["${one.name} ${one.status}" for one in shown.servers], ", ") }
+
+/// The state of a service on a server, or "" when the page does not have it.
+fn state_of(shown: hereabouts.web.Servers, server: str, service: str) -> str {
+    for one in shown.servers {
+        if one.name != server { continue }
+        for its in one.services ?? [] { if its.name == service { return its.state.clone() } }
+    }
+    ""
+}
+
+test "the first view has an available, a stale and an offline server, and one unhealthy service" {
+    let shown = page_after(0)
+    assert statuses(shown) == "cellar available, garage stale, living-room available, summer-house dead"
+    assert [one.name.clone() for one in shown.servers if one.is_self] == ["cellar"]
+    let services: Vec<hereabouts.docker.Service> = []
+    for server in shown.servers { services.append_move(server.services.clone() ?? []) }
+    assert services.len() == 20
+    assert [one.name.clone() for one in services if one.state == "unhealthy"] == ["paperwork"]
+    assert [one.name.clone() for one in services if one.urls.len() == 2] == ["wiki"]
+    assert [one.patterns.clone() for one in services if !one.patterns.is_empty()] == [["*.sandbox.example.lan"]]
+    assert shown.warnings.is_empty()
+}
+
+test "a service becomes unhealthy and recovers" {
+    assert state_of(page_after(14), "cellar", "backups") == "healthy"
+    assert state_of(page_after(15), "cellar", "backups") == "unhealthy"
+    assert state_of(page_after(39), "cellar", "backups") == "unhealthy"
+    assert state_of(page_after(40), "cellar", "backups") == "healthy"
+}
+
+test "a service appears on another server, after the wait of its settled list" {
+    assert state_of(page_after(25), "living-room", "radio") == ""
+    assert state_of(page_after(26), "living-room", "radio") == "running"
+    assert state_of(page_after(120), "living-room", "radio") == "running"
+}
+
+test "a server goes offline and comes back, and so does the one that was offline" {
+    assert statuses(page_after(29)) == "cellar available, garage stale, living-room available, summer-house dead"
+    assert statuses(page_after(30)) == "cellar available, garage dead, living-room available, summer-house dead"
+    assert state_of(page_after(30), "garage", "zigbee") == "unknown"
+    assert statuses(page_after(45)) == "cellar available, garage dead, living-room available, summer-house available"
+    assert statuses(page_after(60)) == "cellar available, garage available, living-room available, summer-house available"
+    assert state_of(page_after(60), "garage", "zigbee") == "healthy"
+}
+
+test "the same input twice gives the same output" {
+    let added: Vec<Added> = [Added { address: WORKSHOP, at_ms: 20_123 }]
+    for ms in [0u64, 59_999, 60_000, 149_999, 1_234_567] {
+        assert lan_at(plans(), ms, added).shown() == lan_at(plans(), ms, added).shown()
+    }
+}
+
+test "every cycle is like the first one, and its end is like its beginning" {
+    for seconds in [0u64, 15, 47, 100, 149] {
+        assert page_after(seconds) == page_after(CYCLE + seconds)
+        assert page_after(seconds) == page_after(600 * CYCLE + seconds)
+    }
+    let (last, first) = (lan_at(plans(), CYCLE * 1000 - 1, []).shown(), page_after(CYCLE))
+    assert statuses(last) == statuses(first)
+    for i in 0..first.servers.len() {
+        assert last.servers[i].services == first.servers[i].services
+        if first.servers[i].status != "available" { assert first.servers[i].last_seen_seconds - last.servers[i].last_seen_seconds <= 1 }
+    }
+}
+
+test "after a day without a failure no server is stale" {
+    let calm = [Plan { without_power: NEVER, ..plan.clone() } for plan in plans()]
+    let lan = Lan { machines: [machine(calm[i], i) for i in 0..calm.len() - 1] }
+    let step = BOOT_NS
+    // Every quarter of an hour, and a minute before a heartbeat, when the last one is the longest ago.
+    for i in 0..4 * 24 {
+        lan.steps(mut step, BOOT_NS + (i * 15 + 14) * MINUTE_NS)
+        assert statuses(lan.shown()) == "cellar available, garage available, living-room available, summer-house available"
+    }
+}
+
+test "the form has the answers of a real dashboard" {
+    let answers = [
+        ("dashboard.workshop.example.lan", hereabouts.web.Adding.Added),
+        (" HTTP://Dashboard.Workshop.example.lan:80/ ", hereabouts.web.Adding.Added),
+        ("dashboard.living-room.example.lan", hereabouts.web.Adding.Added),
+        ("dashboard.cellar.example.lan", hereabouts.web.Adding.Ourselves),
+        ("https://dashboard.workshop.example.lan", hereabouts.web.Adding.Https),
+        ("my server", hereabouts.web.Adding.Invalid),
+        ("", hereabouts.web.Adding.Invalid),
+        ("dashboard.balcony.example.lan", hereabouts.web.Adding.Unreachable),
+        // It has no power now.
+        ("dashboard.garage.example.lan", hereabouts.web.Adding.Unreachable),
+        ("zigbee.example.lan", hereabouts.web.Adding.Unreachable),
+        ("gallery.example.lan", hereabouts.web.Adding.NotADashboard),
+        ("gallery.example.lan:8080", hereabouts.web.Adding.Unreachable),
+        ("files.example.lan", hereabouts.web.Adding.Redirect),
+    ]
+    for (address, expected) in answers {
+        let lan = lan_at(plans(), 5000, [])
+        assert lan.add(address) == expected
+    }
+}
+
+test "a server that was added is there at once, everybody learns of it, and it stays" {
+    let added: Vec<Added> = [Added { address: WORKSHOP, at_ms: 5000 }]
+    // The clock of the browser went back.
+    assert statuses(page_after(4, [Added { address: WORKSHOP, at_ms: 999_999 }])).contains("workshop available")
+    for seconds in [5u64, 6, 60, 149, CYCLE, 7 * CYCLE + 3] {
+        assert statuses(page_after(seconds, added)).ends_with("workshop available")
+    }
+    let lan = lan_at(plans(), 5000, added)
+    for m in lan.machines {
+        if m.on { assert m.network.registry.knows(lan.machines[4].state.id) }
+    }
+}

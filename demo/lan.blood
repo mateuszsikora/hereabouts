@@ -1,0 +1,225 @@
+/// The simulated network. Every machine in it uses the functions of the program, from the containers to
+/// the exchange. Only what is between the machines is played: a message arrives at once, or nobody answers.
+/// An opened page is no reason to send here (spec §5.1), because the visitor could not see the difference.
+///
+/// It is a pure function of the time and of what the visitor added. Nothing is kept from one request to
+/// the next: each one plays the network from its start.
+namespace hereabouts.demo
+
+/// A minute of the network passes in a second of the visit.
+const FASTER: u64 = 60
+priv const NS_PER_MS: u64 = 1_000_000
+priv const MINUTE_NS: u64 = 60_000 * NS_PER_MS
+priv const CYCLE_MS: u64 = CYCLE * 60_000 / FASTER
+
+/// How often the machines look at their containers. A change is told to others after the same wait
+/// (spec §2.8), so nothing is noticed late.
+priv const STEP_NS: u64 = hereabouts.docker.QUIET_NS
+
+/// The clocks at the start. The monotonic one does not begin at 0, because 0 stands for "never" in places.
+priv const BOOT_NS: u64 = 60 * MINUTE_NS
+priv const BOOT_WALL_MS: u64 = 1_798_459_200_000
+
+/// Something that the visitor added, and when, in milliseconds since the start of the visit.
+@derive(Eq, Show, std.Json)
+struct Added { address: str, at_ms: u64 }
+
+struct Machine {
+    plan: Plan,
+    url: str,
+    on: bool = false,
+    lists: hereabouts.docker.Lists = hereabouts.docker.Lists {},
+    network: hereabouts.exchange.Network,
+    schedule: hereabouts.exchange.Schedule,
+    /// What is on its disk.
+    state: hereabouts.store.State,
+}
+
+struct Lan {
+    /// The first one is the server that the visitor looks at.
+    machines: Vec<Machine>,
+    now: u64 = BOOT_NS,
+    /// The entries that were read so far, by their text.
+    entries: Map<str, hereabouts.exchange.Entry> = Map.new(),
+}
+
+/// A machine that is still off. `i` makes its ID.
+priv fn machine(plan: Plan, i: u64) -> Machine {
+    let id = "${"0".repeat(24)}${10_000_000 + i}"
+    let url = dashboard_of(plan.name)
+    Machine {
+        plan: plan.clone(), url: url.clone(),
+        network: hereabouts.exchange.Network.new(id, url, BOOT_NS), schedule: hereabouts.exchange.Schedule.new(BOOT_NS),
+        state: hereabouts.store.State { id },
+    }
+}
+
+/// The network at this moment of the visit.
+fn lan_at(plans: Vec<Plan>, visit_ms: u64, added: Vec<Added>) -> Lan {
+    let lan = Lan { machines: [machine(plans[i], i) for i in 0..plans.len()] }
+    let cycle_began = visit_ms / CYCLE_MS * CYCLE_MS
+    let forms: Vec<Added> = []
+    for one in added {
+        if one.at_ms >= cycle_began {
+            // The clock of the browser can go back.
+            forms.push(Added { at_ms: std.num.min(one.at_ms, visit_ms) - cycle_began, address: one.address.clone() })
+        } else if (try hereabouts.address.canonical(one.address)) is .Ok(url) {
+            // It is on the disk since the cycle before.
+            let _ = lan.machines[0].state.add_manual(url)
+        }
+    }
+    forms.sort_by { (a: Added, b: Added) -> Ordering => a.at_ms.cmp(b.at_ms) }
+    lan.play(HISTORY * MINUTE_NS + in_network(visit_ms - cycle_began), forms)
+    lan
+}
+
+priv fn in_network(visit_ms: u64) -> u64 { visit_ms * FASTER * NS_PER_MS }
+
+/// Lets this much time pass since the start.
+priv fn Lan.play(mut lan: Lan, ns: u64, forms: Vec<Added>) {
+    let end = BOOT_NS + ns
+    let step = BOOT_NS
+    for form in forms {
+        let at = BOOT_NS + HISTORY * MINUTE_NS + in_network(form.at_ms)
+        lan.steps(mut step, at)
+        lan.now = at
+        let _ = lan.add(form.address)
+    }
+    lan.steps(mut step, end)
+    lan.now = end
+}
+
+/// Everything that happens by itself from `step` until `end`.
+fn Lan.steps(mut lan: Lan, mut step: u64, end: u64) {
+    while step <= end {
+        lan.now = step
+        let passed = step - BOOT_NS
+        for i in 0..lan.machines.len() {
+            if passed % MINUTE_NS == 0 { lan.machines[i].begin_minute((passed / MINUTE_NS + CYCLE - HISTORY) % CYCLE, step) }
+            lan.machines[i].settle(step)
+        }
+        lan.exchange_lists()
+        step += STEP_NS
+    }
+}
+
+priv fn Machine.begin_minute(mut m: Machine, minute: u64, now: u64) {
+    let has_power = !m.plan.without_power.has(minute)
+    if has_power && !m.on {
+        // The program starts, with what is on the disk.
+        m.lists = hereabouts.docker.Lists {}
+        m.network = hereabouts.exchange.Network.new(m.state.id, m.url, now)
+        m.schedule = hereabouts.exchange.Schedule.new(now)
+        m.read_docker(minute, now)
+    } else if has_power && m.plan.changes_at(minute) {
+        m.read_docker(minute, now)
+    } else if !has_power && m.on {
+        // The program keeps the addresses on the disk all the time. They count only when it starts again.
+        let learned = m.network.learned(m.state, now)
+        let _ = m.state.replace_learned(move learned)
+    }
+    m.on = has_power
+}
+
+priv fn Machine.read_docker(mut m: Machine, minute: u64, now: u64) {
+    if m.lists.update(hereabouts.docker.services(m.plan.containers_at(minute), .Http), now) { m.publish(now) }
+}
+
+/// Tells the others about a change that lasted.
+priv fn Machine.settle(mut m: Machine, now: u64) {
+    if m.on && m.lists.tick(now) { m.publish(now) }
+}
+
+priv fn Machine.publish(mut m: Machine, now: u64) {
+    let .Some(services) = m.lists.settled else { return }
+    let own = hereabouts.exchange.own_that_fits(m.plan.name, m.url, services)
+    if m.network.publish(own, wall_ms(now), now) { m.schedule.own_changed() }
+}
+
+priv fn wall_ms(now: u64) -> u64 { BOOT_WALL_MS + (now - BOOT_NS) / NS_PER_MS }
+
+/// Every machine sends while it has a reason to.
+priv fn Lan.exchange_lists(mut lan: Lan) {
+    while true {
+        let is_quiet = true
+        for i in 0..lan.machines.len() {
+            if !lan.machines[i].on { continue }
+            let .Some(round) = lan.machines[i].schedule.tick(lan.now) else { continue }
+            is_quiet = false
+            let (peers, state) = (lan.machines[i].plan.peers.clone(), lan.machines[i].state.clone())
+            for target in lan.machines[i].network.begin(round, peers, state, wall_ms(lan.now), lan.now) {
+                for url in target.urls {
+                    if target.is_reached(lan.ask(i, url, target.expected)) { break }
+                }
+            }
+        }
+        if is_quiet { return }
+    }
+}
+
+/// One request of machine `i`, with the answer. `url` is in the canonical form.
+priv fn Lan.ask(mut lan: Lan, i: u64, url: str, expected: Option<str>) -> hereabouts.exchange.Sent {
+    let draft = lan.machines[i].network.draft(expected, lan.now)
+    let (outcome, servers) = lan.answer(url, draft.message)
+    let received = lan.read(servers)
+    let sent = lan.machines[i].network.finish(url, move draft, outcome, move received, lan.arrival())
+    lan.machines[i].schedule.merged(sent.applied)
+    sent
+}
+
+/// Who is at this address, and what comes back.
+priv fn Lan.answer(mut lan: Lan, url: str, message: hereabouts.exchange.Message) -> (hereabouts.exchange.Outcome, Vec<str>) {
+    let arrival = lan.arrival()
+    for i in 0..lan.machines.len() {
+        if !lan.machines[i].on { continue }
+        if lan.machines[i].url == url {
+            let received = lan.read(message.servers)
+            let answer = lan.machines[i].network.answer(message.from, move received, arrival)
+            lan.machines[i].schedule.merged(answer.applied)
+            return (.Ok { from: answer.message.from.clone() }, answer.message.servers.clone())
+        }
+        // The proxy on a machine has its services at port 80 too.
+        for service in lan.machines[i].lists.current.clone() ?? [] {
+            if service.urls.contains(url) { return (.NotADashboard, []) }
+            if service.urls.contains(url.replace("http://", "https://")) { return (.RedirectsToHttps, []) }
+        }
+    }
+    (.Unreachable { reason: "nobody has this address" }, [])
+}
+
+/// `exchange.decode_all`, but each text only once: an entry passes through every machine several times, and
+/// reading it took most of the time of a replay.
+priv fn Lan.read(mut lan: Lan, servers: Vec<str>) -> hereabouts.exchange.Entries {
+    let all = hereabouts.exchange.Entries { entries: [], dropped: [] }
+    for raw in servers {
+        if lan.entries.get_cloned(raw) is .Some(entry) { all.entries.push(entry); continue }
+        let one = hereabouts.exchange.decode_all([raw.clone()])
+        for entry in one.entries { lan.entries.insert(raw.clone(), entry.clone()) }
+        all.entries.append_move(move one.entries)
+        all.dropped.append_move(move one.dropped)
+    }
+    all
+}
+
+/// Nobody has the ID of another machine here, so the spare one is never used.
+priv fn Lan.arrival(lan: Lan) -> hereabouts.exchange.Arrival {
+    hereabouts.exchange.Arrival { spare_id: "f".repeat(32), wall_ms: wall_ms(lan.now), now: lan.now }
+}
+
+/// The form of the page, as `web.add_address` does it.
+fn Lan.add(mut lan: Lan, typed: str) -> hereabouts.web.Adding {
+    let url = hereabouts.address.canonical(typed) catch { e => return hereabouts.web.adding_of_bad(e) }
+    if url == lan.machines[0].url { return .Ourselves }
+    let sent = lan.ask(0, url, .None)
+    let adding = hereabouts.web.adding_of(sent.outcome, sent.writer)
+    if adding == .Added { let _ = lan.machines[0].state.add_manual(url) }
+    lan.exchange_lists()
+    adding
+}
+
+/// What the page of the first machine shows.
+fn Lan.shown(lan: Lan) -> hereabouts.web.Servers {
+    let m = lan.machines[0]
+    let own = hereabouts.web.Own { name: m.plan.name.clone(), url: m.url.clone(), lists: m.lists.clone() }
+    hereabouts.web.servers(own, m.network.registry, lan.now)
+}
