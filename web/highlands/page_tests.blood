@@ -1,0 +1,68 @@
+namespace hereabouts.web.highlands
+
+fn fixture() -> hereabouts.web.Servers needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<hereabouts.web.Servers>(std.sys.Fs.read_text("web/testdata/servers.json")?)?
+}
+
+/// The page of a server that knows this.
+fn page_of(services: Option<Vec<hereabouts.docker.Service>>, docker_away: bool) -> str {
+    page(hereabouts.web.servers(hereabouts.web.own(services, docker_away)), hereabouts.web.Choice { design: .Highlands }).into_str()
+}
+
+test "the HTML is the one that the script builds" {
+    provide { std.sys.Host } {
+        let shown = fixture()?
+        let want = std.sys.Fs.read_text("web/highlands/testdata/servers.html")?
+        assert "${warnings_html(shown).as_str().to_owned()}\n${servers_html(shown).as_str().to_owned()}\n" == want
+    }
+}
+
+test "names and addresses cannot break out of the HTML" {
+    provide { std.sys.Host } {
+        let html = page(fixture()?, hereabouts.web.Choice { design: .Highlands }).into_str()
+        // The only two scripts are ours, and no text from outside starts an element or an attribute.
+        assert html.split("<script").len() == 3
+        assert html.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        for bad in ["<img", "<i>", "<b>", "\"onmouseover", "href=\"javascript", "href=\"JavaScript", "href=\"data"] {
+            assert !html.contains(bad)
+        }
+    }
+}
+
+test "the page works without the script" {
+    let html = page_of(.Some([hereabouts.web.gallery()]), false)
+    assert html.starts_with("<!DOCTYPE html>")
+    assert html.contains("<a href=\"http://dashboard.server-a.example.lan\">server-a</a> <span>you are here</span>")
+    assert html.contains("<span class=\"name\">gallery</span><span class=\"state\">healthy</span>")
+    assert html.contains("<a href=\"http://gallery.example.lan\" aria-label=\"gallery: gallery.example.lan\">gallery.example.lan</a>")
+    // Nothing from another host, and no `Referrer-Policy` in a `meta` tag.
+    assert html.split("src=").len() == 3 && html.split("src=\"/designs/highlands/").len() == 2 && html.contains("src=\"/settings.js\"")
+    assert html.split("<link").len() == 2 && html.contains("href=\"/designs/highlands/style.css\"")
+    assert !std.text.ascii_lower_str(html).contains("referrer")
+}
+
+test "a pattern is text" {
+    let html = page_of(.Some([hereabouts.docker.Service { name: "wiki", urls: [], patterns: ["*.example.lan"], state: "running" }]), false)
+    assert html.contains("<span>*.example.lan</span>")
+    assert html.split("<a ").len() == 2
+}
+
+test "what the page says without services" {
+    // The list is empty, Docker went away later, and there was no list yet.
+    let empty = page_of(.Some([]), false)
+    assert empty.contains(hereabouts.web.NO_SERVICES) && !empty.contains(hereabouts.web.NO_LIST) && !empty.contains(hereabouts.web.OLD_LIST)
+    let old = page_of(.Some([hereabouts.web.gallery()]), true)
+    assert old.contains(hereabouts.web.OLD_LIST) && old.contains("http://gallery.example.lan")
+    for docker_away in [false, true] {
+        let unknown = page_of(.None, docker_away)
+        assert unknown.contains(hereabouts.web.NO_LIST) && !unknown.contains(hereabouts.web.NO_SERVICES) && !unknown.contains(hereabouts.web.OLD_LIST)
+    }
+}
+
+test "the script is careful, and says the same as the page" {
+    assert SCRIPT.contains("const NO_SERVICES = \"${hereabouts.web.NO_SERVICES}\";")
+    assert SCRIPT.contains("const TRUNCATED = \"${hereabouts.web.TRUNCATED}\";")
+    for bad in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "DOMParser", "createContextualFragment"] {
+        assert !SCRIPT.contains(bad)
+    }
+}

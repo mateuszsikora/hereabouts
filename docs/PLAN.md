@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, as a list and on a map, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Nothing adds an address before #10 and #12, and the settled list and the merging of entries (`exchange/`) are not used by anything before #10. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Nothing adds an address before #10 and #12, and the settled list and the merging of entries (`exchange/`) are not used by anything before #10. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -26,6 +26,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Published images | #15 | planned |
 | Public repository | #16 | planned |
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
+| Highlands with search, station filters and stale and offline notices for test data | none | exists |
 | Design Archipelago with its map, settings for theme and design | none | exists |
 
 The page and the map can already show many servers, also stale, dead and truncated ones, but the data has only this one until #12.
@@ -64,6 +65,7 @@ The files of #3 to #9 and #17 exist, the rest is planned. A directory is created
 | `docker/events`, `docker/settle` | `events` turns the event stream into news for the task in `main` and has the times for reading and reconnecting; `settle` has the current and the settled list | #7 |
 | `web/` | what all designs share: `servers` is the data behind the page and `GET /api/v1/servers`, `text` what every design says and links to, `designs` the list of designs and the choice of the visitor, `settings` its form and script, `responses` the headers; `main_tests` covers the routes and headers; `testdata/` has the answer of the API that the tests of a design use; later also `POST /peers` | #5, #12 |
 | `web/archipelago/` | one design: `page` is its HTML and the list of its files, `style`, `script`, `map` and `font` are those files; `script_tests.mjs` covers the scripts; `testdata/` has the HTML that `page` and `script` must both build | none |
+| `web/highlands/` | the landscape, services, filters and settings layout, with its own script tests and expected HTML for the shared test data | none |
 | `store/` | `state` is what is kept and its JSON, `file` has it in memory and on disk, with the checks at start | #8 |
 | `control/` | `server` is the Unix socket with its routes, `forget` both sides of that subcommand; `control_tests` covers both; later also `debug` | #8, #10 |
 | `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |

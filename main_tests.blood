@@ -80,20 +80,26 @@ test "the page follows the cookies, and strange ones do no harm" {
     }
 }
 
+test "Highlands is the default and a saved design takes precedence" {
+    assert get("/")?.text()?.contains("/designs/highlands/style.css")
+    assert get_with("/", "hereabouts-design=other")?.text()?.contains("/designs/highlands/style.css")
+    assert get_with("/", "hereabouts-design=archipelago")?.text()?.contains("/designs/archipelago/style.css")
+}
+
 test "the settings are saved in cookies, and what is missing or unknown stays" {
     let cases = [
-        ("/settings?design=archipelago&theme=light", "hereabouts-theme=dark", "light"),
-        ("/settings", "hereabouts-theme=dark", "dark"),
-        ("/settings?theme=%22%0d%0aX:%20y", "hereabouts-theme=dark", "dark"),
-        ("/settings?theme=&design=other", "", "system"),
+        ("/settings?design=archipelago&theme=light", "hereabouts-theme=dark", "light", "archipelago"),
+        ("/settings", "hereabouts-theme=dark; hereabouts-design=archipelago", "dark", "archipelago"),
+        ("/settings?theme=%22%0d%0aX:%20y", "hereabouts-theme=dark", "dark", "highlands"),
+        ("/settings?theme=&design=other", "", "system", "highlands"),
     ]
-    for (path, cookies, theme) in cases {
+    for (path, cookies, theme, design) in cases {
         let answer = get_with(path, cookies)?
         assert answer.status == 303
         assert answer.header("Location") == .Some("/")
         assert answer.header("X") == .None
         let rest = "; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly"
-        assert answer.headers.get_all("Set-Cookie") == ["hereabouts-design=archipelago$rest", "hereabouts-theme=$theme$rest"]
+        assert answer.headers.get_all("Set-Cookie") == ["hereabouts-design=$design$rest", "hereabouts-theme=$theme$rest"]
     }
 }
 
