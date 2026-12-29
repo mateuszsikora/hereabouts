@@ -1,0 +1,88 @@
+/// The settings: the same form in every design, which only gives it a place and a style
+/// (spec §7.8).
+namespace hereabouts.web
+
+fn settings_html(chosen: Choice) -> html.Html {
+    let themes = html.each(themes()) { theme => option_html(Setting { group: "theme", id: theme.id(), name: theme.name(), checked: theme == chosen.theme }) }
+    let designs = html.each(designs()) { design =>
+        option_html(Setting {
+            group: "design",
+            id: design.id(),
+            name: design.name(),
+            about: design.about(),
+            checked: design == chosen.design,
+        })
+    }
+    html"""
+        <details id="settings">
+        <summary>Settings</summary>
+        <form action="/settings" autocomplete="off">
+        <fieldset class="themes"><legend>Theme</legend>$themes</fieldset>
+        <fieldset class="designs"><legend>Design</legend>$designs</fieldset>
+        <button>Save</button>
+        </form>
+        </details>
+        """
+}
+
+priv struct Setting { group: str, id: str, name: str, about: str = "", checked: bool }
+
+priv fn option_html(one: Setting) -> html.Html {
+    let Setting { group, id, name, about, checked } = one
+    let more = if about.is_empty() { html"" } else { html"<small>$about</small>" }
+    if checked {
+        return html"<label><input type=\"radio\" name=\"$group\" value=\"$id\" checked><span>$name</span>$more</label>"
+    }
+    html"<label><input type=\"radio\" name=\"$group\" value=\"$id\"><span>$name</span>$more</label>"
+}
+
+/// Saves every choice at once, instead of with the button. A theme shows immediately, a design
+/// after a reload. Its names stay inside the block, because a design has scripts of its own.
+const SETTINGS: str = r##""use strict";
+{
+  const REOPEN = "settings";
+  const box = document.getElementById("settings");
+  const form = box.querySelector("form");
+  form.querySelector("button").remove();
+
+  // One after the other, so that the last choice is the one that stays.
+  let saving = Promise.resolve();
+  const save = () => {
+    const query = new URLSearchParams(new FormData(form));
+    saving = saving.then(() => fetch(`/settings?${query}`, { redirect: "manual" })).then(
+      // It was saved only when the server sends us back to the page.
+      (answer) => answer.type === "opaqueredirect",
+      () => false,
+    );
+    return saving;
+  };
+
+  form.addEventListener("change", async ({ target }) => {
+    if (target.name === "theme") document.documentElement.dataset.theme = target.value;
+    const saved = await save();
+    if (target.name !== "design") return;
+    if (saved) {
+      // Open again after the reload, for whoever compares the designs.
+      sessionStorage.setItem(REOPEN, "open");
+      location.reload();
+    } else {
+      for (const design of form.querySelectorAll("[name=design]")) design.checked = design.defaultChecked;
+    }
+  });
+
+  document.addEventListener("pointerdown", ({ target }) => {
+    if (!box.contains(target)) box.open = false;
+  });
+  box.addEventListener("keydown", ({ key }) => {
+    if (key !== "Escape" || !box.open) return;
+    box.open = false;
+    box.querySelector("summary").focus();
+  });
+
+  if (sessionStorage.getItem(REOPEN)) {
+    sessionStorage.removeItem(REOPEN);
+    box.open = true;
+    form.querySelector("[name=design]:checked").focus();
+  }
+}
+"##

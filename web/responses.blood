@@ -2,19 +2,39 @@
 namespace hereabouts.web
 
 /// Only our own files, and nobody may put the page in a frame. The form of #12 is ours too.
-const POLICY: str = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+const POLICY: str = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
-fn page_response(shown: Servers) -> http.Response { protected(http.Response.html(200, page(shown))) }
+fn page_response(shown: Servers, chosen: Choice) -> http.Response {
+    protected(http.Response.html(200, chosen.design.page(shown, chosen)))
+}
 
 fn servers_response(shown: Servers) -> http.Response { protected(http.Response.json(200, shown)) }
 
-fn style_response() -> http.Response {
-    protected(http.Response.text(200, STYLE.clone()).with_content_type("text/css; charset=utf-8"))
+fn style_response(style: str) -> http.Response {
+    protected(http.Response.text(200, style.clone()).with_content_type("text/css; charset=utf-8"))
 }
 
-fn script_response() -> http.Response {
-    protected(http.Response.text(200, SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8"))
+fn script_response(script: str) -> http.Response {
+    protected(http.Response.text(200, script.clone()).with_content_type("text/javascript; charset=utf-8"))
 }
+
+/// A font in Base64. It only changes with the program, so the browser may keep it for a day.
+fn font_response(font: str) -> http.Response {
+    http.Response.bytes(200, std.enc.base64_decode_vec(font, .Standard) ?? [])
+        .with_content_type("font/woff2")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cache-Control", "max-age=86400")
+}
+
+/// Saves the choice in the browser and goes back to the page, so that a reload saves nothing again.
+fn settings_response(chosen: Choice) -> http.Response {
+    let answer = protected(http.Response.empty(303)).with_header("Location", "/")
+    answer = answer.with_added_header("Set-Cookie", cookie(DESIGN_COOKIE, chosen.design.id()))
+    answer.with_added_header("Set-Cookie", cookie(THEME_COOKIE, chosen.theme.id()))
+}
+
+/// For a year. Only we read it, and only the server does.
+priv fn cookie(name: str, value: str) -> str { "$name=$value; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly" }
 
 /// Never add `Referrer-Policy: no-referrer`: browsers then send `Origin: null` with a form, and
 /// adding a server would stop working (spec §7.3).

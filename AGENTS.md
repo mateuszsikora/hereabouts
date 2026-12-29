@@ -33,7 +33,7 @@ When two issues contradict each other, or a rule turns out to be wrong or imposs
 | `git config core.hooksPath .githooks` | once per clone; the rest of the setup is in `CONTRIBUTING.md` |
 | `blood pkg fetch` | once per clone and after a change of `package.lock`, before the first build |
 | `blood check`, `blood lint`, `blood test` | after a change in the program |
-| `node --test web/script_tests.mjs` | after a change in `web/` |
+| `node --test web/*_tests.mjs web/*/*_tests.mjs` | after a change in `web/` |
 | `python3 scripts/check-refs.py` | after every change; it reads only files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
 | the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |

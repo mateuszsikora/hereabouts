@@ -51,8 +51,8 @@ jobs:
       - name: tests
         run: blood test
 
-      - name: tests of the page's script
-        run: node --test web/script_tests.mjs
+      - name: tests of the page's scripts
+        run: node --test web/*_tests.mjs web/*/*_tests.mjs
 
       # check-private.sh does not run here: the list of private terms must never leave its owner.
       - name: references

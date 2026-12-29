@@ -1,0 +1,696 @@
+namespace hereabouts.web.archipelago
+
+/// The style of the page. The colour and shape of a mark only repeat the state, which is always
+/// there as text. `map.blood` reads its colours from here, so they have to be `#rrggbb`.
+const STYLE: str = r##"@font-face {
+  font-family: Archivo;
+  src: url("/designs/archipelago/font.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 100% 125%;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --ink: #10303a;
+  --quiet: #4c656c;
+  --line: #c3d4d5;
+  --hover: #dfeaea;
+  --paper: #f3f7f5;
+  --deep: #e4efef;
+  --shoal: #a9d3dc;
+  --coast: #123a46;
+  --land: #f0dfae;
+  --peak: #d9a866;
+  --contour: #5d7f86;
+  --lamp: #ffcf5c;
+  --alarm: #c62a22;
+  --busy: #8a5a00;
+  --accent: #a8157a;
+  --lit: #123a46;
+  --lit-glow: none;
+  --alarm-glow: none;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* The same twice, because CSS cannot join a query and a choice. A test compares them. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #e8eee9;
+  --quiet: #93a9ae;
+  --line: #1f3640;
+  --hover: #12272f;
+  --paper: #08141a;
+  --deep: #0a1a22;
+  --shoal: #14404c;
+  --coast: #7fb3b4;
+  --land: #22343a;
+  --peak: #4d5f60;
+  --contour: #6f979b;
+  --lamp: #ffbe5c;
+  --alarm: #ff6a55;
+  --busy: #ffbe5c;
+  --accent: #ff7cc8;
+  --lit: #ffbe5c;
+  --lit-glow: 0 0 0.75rem 0.0625rem #ffbe5c8c;
+  --alarm-glow: 0 0 0.75rem 0.0625rem #ff6a5599;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --ink: #e8eee9;
+    --quiet: #93a9ae;
+    --line: #1f3640;
+    --hover: #12272f;
+    --paper: #08141a;
+    --deep: #0a1a22;
+    --shoal: #14404c;
+    --coast: #7fb3b4;
+    --land: #22343a;
+    --peak: #4d5f60;
+    --contour: #6f979b;
+    --lamp: #ffbe5c;
+    --alarm: #ff6a55;
+    --busy: #ffbe5c;
+    --accent: #ff7cc8;
+    --lit: #ffbe5c;
+    --lit-glow: 0 0 0.75rem 0.0625rem #ffbe5c8c;
+    --alarm-glow: 0 0 0.75rem 0.0625rem #ff6a5599;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.35 Archivo, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+#sheet {
+  position: relative;
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 2rem 1.75rem 4rem;
+}
+
+header {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2.25rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  font-stretch: 125%;
+}
+
+summary {
+  margin: -0.375rem -0.75rem -0.375rem 0;
+  padding: 0.375rem 0.75rem;
+  border-radius: 6px;
+  color: var(--quiet);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+summary:hover,
+[open] > summary {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+#settings form {
+  position: absolute;
+  top: calc(100% + 0.75rem);
+  right: -0.75rem;
+  left: -0.75rem;
+  max-width: 26rem;
+  margin-left: auto;
+  padding: 1.125rem 1.25rem 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 1rem 2.5rem #04101640;
+}
+
+fieldset {
+  margin: 0 0 1.25rem;
+  padding: 0;
+  border: 0;
+}
+
+fieldset:last-of-type {
+  margin-bottom: 0;
+}
+
+legend {
+  margin-bottom: 0.5rem;
+  padding: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+#settings label {
+  position: relative;
+  cursor: pointer;
+}
+
+#settings input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.themes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+/* The heading of a group is not one of its cells. */
+.themes legend {
+  float: left;
+  width: 100%;
+  grid-column: 1 / -1;
+}
+
+.themes span {
+  display: block;
+  padding: 0.4375rem 0.5rem;
+  border: 1.5px solid var(--line);
+  color: var(--quiet);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  text-align: center;
+}
+
+.themes label:nth-of-type(1) span {
+  border-radius: 6px 0 0 6px;
+}
+
+.themes label:nth-of-type(2) span {
+  margin: 0 -1.5px;
+}
+
+.themes label:nth-of-type(3) span {
+  border-radius: 0 6px 6px 0;
+}
+
+.themes :checked + span {
+  position: relative;
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.designs label {
+  display: grid;
+  grid-template-columns: 1.125rem minmax(0, 1fr);
+  gap: 0.125rem 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+}
+
+.designs label + label {
+  margin-top: 0.5rem;
+}
+
+.designs label::before {
+  content: "";
+  box-sizing: border-box;
+  grid-row: 1 / 3;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-top: 0.125rem;
+  border: 1.5px solid var(--contour);
+  border-radius: 50%;
+}
+
+.designs label:hover {
+  background: var(--hover);
+}
+
+.designs label:has(:checked) {
+  border-color: var(--ink);
+}
+
+.designs label:has(:checked)::before {
+  border: 0.375rem solid var(--ink);
+}
+
+.designs span {
+  font-weight: 600;
+}
+
+.designs small {
+  grid-column: 2;
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+.themes :focus-visible + span,
+.designs label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#settings button {
+  margin-top: 1.25rem;
+  padding: 0.5rem 1rem;
+  border: 0;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--paper);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.75rem;
+  margin: 0 0 0.5rem;
+  font-size: 1.75rem;
+  font-weight: 700;
+  font-stretch: 125%;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+h2 a {
+  text-decoration: none;
+}
+
+h2 a:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.18em;
+}
+
+h2 span {
+  color: var(--quiet);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  font-stretch: 100%;
+  letter-spacing: 0;
+}
+
+[data-self="true"] h2 span {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+a {
+  color: inherit;
+}
+
+a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+#outdated,
+#warnings {
+  margin: 0;
+}
+
+#outdated:not(:empty),
+#warnings p {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1.5px solid var(--busy);
+  border-radius: 4px;
+  background: var(--paper);
+  font-weight: 500;
+}
+
+#warnings:not(:empty) {
+  margin-bottom: 2rem;
+}
+
+section > p {
+  max-width: 34rem;
+  margin: 0.5rem 0 0;
+  color: var(--quiet);
+}
+
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+  gap: 3rem 3.5rem;
+  align-items: start;
+}
+
+ul {
+  margin: 0 -0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 0.75rem minmax(0, 1fr) auto;
+  column-gap: 0.875rem;
+  padding: 0.4375rem 0.75rem;
+  border-radius: 6px;
+}
+
+li:hover,
+li:focus-within {
+  background: var(--hover);
+}
+
+/* The marks have the shapes of the map: full, a ring around it, a diamond, an empty ring. */
+li::before {
+  content: "";
+  width: 0.625rem;
+  height: 0.625rem;
+  margin: 0.4375rem 0 0 0.0625rem;
+  border: 1.5px solid var(--contour);
+  border-radius: 50%;
+}
+
+li[data-state="healthy"]::before,
+li[data-state="running"]::before {
+  border-color: var(--lit);
+  background: var(--lit);
+  box-shadow: var(--lit-glow);
+}
+
+li[data-state="starting"]::before {
+  border-color: var(--busy);
+  background: radial-gradient(circle, var(--busy) 35%, transparent 42%);
+}
+
+li[data-state="unhealthy"]::before {
+  border-color: var(--alarm);
+  border-radius: 1px;
+  background: var(--alarm);
+  box-shadow: var(--alarm-glow);
+  transform: rotate(45deg);
+}
+
+.name {
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+.state {
+  padding-top: 0.125rem;
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+[data-state="starting"] .state {
+  color: var(--busy);
+  font-weight: 600;
+}
+
+[data-state="unhealthy"] .state {
+  color: var(--alarm);
+  font-weight: 600;
+}
+
+[data-state="stopped"] .name,
+[data-state="unknown"] .name {
+  color: var(--quiet);
+}
+
+.addresses {
+  grid-column: 2 / -1;
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+.addresses > * {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: fit-content;
+}
+
+.addresses a {
+  text-decoration-color: var(--line);
+  text-underline-offset: 0.2em;
+}
+
+.addresses a:hover {
+  color: var(--ink);
+  text-decoration-color: currentcolor;
+}
+
+/* The whole row opens the first address. */
+.addresses a:first-child {
+  position: static;
+}
+
+.addresses a:first-child::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+}
+
+[data-status="dead"] h2,
+[data-status="dead"] .name {
+  color: var(--quiet);
+}
+
+/* The map. Without a script, or when the map cannot be drawn, the list has the whole page. */
+#map {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#map.dragged,
+#map.dragged a {
+  cursor: grabbing;
+}
+
+#map canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#map div {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 900ms;
+  pointer-events: none;
+}
+
+#map div.up {
+  opacity: 1;
+}
+
+#map div > * {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--ink);
+  font-size: 0.8125rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+#map b {
+  position: absolute;
+  font-weight: 500;
+  opacity: 0;
+  transition: opacity 200ms;
+  text-shadow: 0 0 3px var(--paper), 0 0 3px var(--paper), 0 0 6px var(--paper), 0 0 10px var(--paper);
+}
+
+#map .shown b {
+  opacity: 1;
+}
+
+#map .light b {
+  top: 0;
+  left: 10px;
+  transform: translateY(-50%);
+}
+
+#map .light.left b {
+  right: 10px;
+  left: auto;
+}
+
+/* The light itself can be pointed at, also when its name is left out. */
+#map .light::before {
+  content: "";
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px;
+  pointer-events: auto;
+}
+
+#map .light.shown b {
+  pointer-events: auto;
+}
+
+#map .chosen {
+  z-index: 1;
+}
+
+#map .chosen b {
+  font-weight: 700;
+}
+
+#map [data-state="unhealthy"] b {
+  color: var(--alarm);
+  font-weight: 700;
+}
+
+#map [data-state="stopped"] b,
+#map [data-state="unknown"] b {
+  color: var(--quiet);
+}
+
+/* The name of a server stands on a pole on the summit. */
+#map .server b {
+  bottom: 40px;
+  padding: 0.25rem 0.625rem;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 1rem;
+  font-weight: 700;
+  font-stretch: 125%;
+  text-shadow: none;
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+
+#map .server::before {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: -0.75px;
+  width: 1.5px;
+  height: 40px;
+  background: var(--ink);
+}
+
+#map .server i {
+  margin-left: 0.5rem;
+  font-size: 0.8125rem;
+  font-style: normal;
+  font-weight: 500;
+  font-stretch: 100%;
+}
+
+#map .server[data-self] b,
+#map .server[data-self]::before {
+  background: var(--accent);
+}
+
+#map .server[data-status="dead"] b,
+#map .server[data-status="dead"]::before {
+  background: var(--quiet);
+}
+
+@media (scripting: enabled) {
+  :root:not([data-map="none"]) #sheet {
+    margin: 0;
+    pointer-events: none;
+  }
+
+  :root:not([data-map="none"]) #sheet > * {
+    pointer-events: auto;
+  }
+
+  :root:not([data-map="none"]) main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (scripting: enabled) and (min-width: 52rem) {
+  :root:not([data-map="none"]) #sheet {
+    width: clamp(23rem, 32vw, 29rem);
+    min-height: 100vh;
+    background: linear-gradient(to right, var(--paper) 82%, transparent);
+  }
+
+  :root:not([data-map="none"]) #sheet > * {
+    margin-right: 1.5rem;
+  }
+}
+
+@media (scripting: enabled) and (max-width: 51.99rem) {
+  :root:not([data-map="none"]) #map {
+    bottom: auto;
+    height: 52svh;
+  }
+
+  :root:not([data-map="none"]) #sheet {
+    margin-top: 48svh;
+    padding: 1.5rem 1.25rem 3rem;
+    border-radius: 1rem 1rem 0 0;
+    background: var(--paper);
+    pointer-events: auto;
+  }
+
+  :root:not([data-map="none"]) header {
+    margin-bottom: 1.5rem;
+  }
+
+  #map .server b {
+    bottom: 22px;
+    padding: 0.125rem 0.4375rem;
+    font-size: 0.8125rem;
+  }
+
+  #map .server::before {
+    height: 22px;
+  }
+
+  #map .server i {
+    font-size: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #map div,
+  #map b {
+    transition: none;
+  }
+}
+"##

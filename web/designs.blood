@@ -1,0 +1,108 @@
+/// The designs of the page, and what a visitor chose (spec §7.8).
+///
+/// A new design is a directory next to `archipelago/` with a `page` and a `file` of its own, and
+/// one more line in each function of `Design` below. Nothing else has to know it (ADR 0009).
+namespace hereabouts.web
+
+@derive(Copy, Eq, Show)
+enum Design { Archipelago }
+
+/// In the order of the settings. The first one is for everybody who did not choose.
+fn designs() -> Vec<Design> { [.Archipelago] }
+
+/// Stands in the cookie and in the addresses of the files, so it never changes.
+fn Design.id(design: Design) -> str {
+    match design {
+        .Archipelago => "archipelago",
+    }
+}
+
+fn Design.name(design: Design) -> str {
+    match design {
+        .Archipelago => "Archipelago",
+    }
+}
+
+fn Design.about(design: Design) -> str {
+    match design {
+        .Archipelago => "Servers are islands on a sea chart, services are lights.",
+    }
+}
+
+fn Design.page(design: Design, shown: Servers, chosen: Choice) -> html.Html {
+    match design {
+        .Archipelago => archipelago.page(shown, chosen),
+    }
+}
+
+/// One of the files under `/designs/`.
+fn Design.file(design: Design, name: str) -> Option<http.Response> {
+    match design {
+        .Archipelago => archipelago.file(name),
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum Theme { System, Light, Dark }
+
+fn themes() -> Vec<Theme> { [.System, .Light, .Dark] }
+
+/// Stands in the cookie and in `data-theme` of the page.
+fn Theme.id(theme: Theme) -> str {
+    match theme {
+        .System => "system",
+        .Light => "light",
+        .Dark => "dark",
+    }
+}
+
+fn Theme.name(theme: Theme) -> str {
+    match theme {
+        .System => "System",
+        .Light => "Light",
+        .Dark => "Dark",
+    }
+}
+
+@derive(Copy, Eq, Show)
+struct Choice {
+    design: Design = .Archipelago,
+    theme: Theme = .System,
+}
+
+/// Unknown words change nothing: a design may be gone, and anybody can write a cookie or a link.
+fn Choice.with(chosen: Choice, design: Option<str>, theme: Option<str>) -> Choice {
+    let known = Choice { ..chosen }
+    if design is .Some(id) {
+        for one in designs() { if one.id() == id { known.design = one } }
+    }
+    if theme is .Some(id) {
+        for one in themes() { if one.id() == id { known.theme = one } }
+    }
+    known
+}
+
+fn design_named(id: str) -> Option<Design> {
+    for one in designs() { if one.id() == id { return .Some(one) } }
+    .None
+}
+
+/// Other programs on the same host get our cookies and we get theirs, whatever their port is. So the
+/// names say whose they are.
+const DESIGN_COOKIE: str = "hereabouts-design"
+const THEME_COOKIE: str = "hereabouts-theme"
+
+/// What the cookies of a request say.
+fn choice_of(request: http.Request) -> Choice {
+    let cookies = request.header("Cookie") ?? ""
+    Choice {}.with(http.Cookie.get(cookies, DESIGN_COOKIE), http.Cookie.get(cookies, THEME_COOKIE))
+}
+
+/// What the form of the settings sent. What is missing there stays as it was.
+fn choice_sent(request: http.Request) -> Choice {
+    let query = std.text.from_utf8_lossy(request.query())
+    choice_of(request).with(
+        (try std.url.query_param(query, "design")).ok(),
+        (try std.url.query_param(query, "theme")).ok(),
+    )
+}

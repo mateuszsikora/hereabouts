@@ -1,0 +1,28 @@
+namespace hereabouts.web
+
+fn own(services: Option<Vec<hereabouts.docker.Service>>, docker_away: bool) -> Own {
+    let lists = hereabouts.docker.Lists { current: services.clone() }
+    Own { name: "server-a", url: "http://dashboard.server-a.example.lan", lists, docker_away }
+}
+
+fn gallery() -> hereabouts.docker.Service {
+    hereabouts.docker.Service { name: "gallery", urls: ["http://gallery.example.lan"], state: "healthy" }
+}
+
+test "the JSON of one server" {
+    assert std.json.encode(servers(own(.Some([gallery()]), false)))
+        == r#"{"servers":[{"name":"server-a","url":"http://dashboard.server-a.example.lan","self":true,"status":"available","#
+            .concat(r#""last_seen_seconds":0,"truncated":false,"services":[{"name":"gallery","urls":["http://gallery.example.lan"],"state":"healthy"}]}],"warnings":[]}"#)
+}
+
+test "the JSON tells an empty list from an unknown one" {
+    assert std.json.encode(servers(own(.Some([]), false))).contains(r#""services":[]"#)
+    assert !std.json.encode(servers(own(.None, true))).contains("services\"")
+}
+
+test "how long ago a server was seen" {
+    let table: Vec<(u64, str)> = [(0, "0 min"), (59, "0 min"), (1079, "17 min"), (3599, "59 min"), (3600, "1 h"), (172799, "47 h"), (172800, "2 days")]
+    for (seconds, want) in table {
+        assert age(seconds) == want
+    }
+}

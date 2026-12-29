@@ -30,6 +30,37 @@
       "status": "available",
       "last_seen_seconds": 0,
       "truncated": false
+    },
+    {
+      "name": "server-d",
+      "url": "http://dashboard.server-d.example.lan",
+      "self": false,
+      "status": "stale",
+      "last_seen_seconds": 1079,
+      "truncated": true,
+      "services": [
+        { "name": "git", "urls": ["http://git.example.lan"], "state": "starting" }
+      ]
+    },
+    {
+      "name": "server-e",
+      "url": "http://dashboard.server-e.example.lan",
+      "self": false,
+      "status": "dead",
+      "last_seen_seconds": 7300,
+      "truncated": false,
+      "services": [
+        { "name": "notes", "urls": ["http://notes.example.lan"], "state": "unknown" }
+      ]
+    },
+    {
+      "name": "server-f",
+      "url": "http://dashboard.server-f.example.lan",
+      "self": false,
+      "status": "dead",
+      "last_seen_seconds": 172800,
+      "truncated": false,
+      "services": []
     }
   ],
   "warnings": ["Docker does not answer.", "<script>alert(1)</script> & \"more\""]

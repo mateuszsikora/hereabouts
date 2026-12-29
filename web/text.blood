@@ -1,0 +1,34 @@
+/// What every design says and links to in the same way (spec §7.1, §7.3).
+namespace hereabouts.web
+
+const NO_SERVICES: str = "No services yet. A container appears here when it has the variable VIRTUAL_HOST, for example VIRTUAL_HOST=gallery.example.lan."
+const TRUNCATED: str = "This list is not complete: the server has too many services."
+
+/// What stands next to the name of a server (spec §7.1).
+fn note(server: Server) -> str {
+    let seen = "last seen ${age(server.last_seen_seconds)} ago"
+    match server.status {
+        _ if server.is_self => "you are here",
+        "stale" => seen,
+        "dead" => "offline, $seen",
+        _ => "",
+    }
+}
+
+fn age(seconds: u64) -> str {
+    let minutes = seconds / 60
+    if minutes < 60 { return "$minutes min" }
+    let hours = minutes / 60
+    if hours < 48 { return "$hours h" }
+    "${hours / 24} days"
+}
+
+/// Only `http` and `https` ever become a link (spec §7.3).
+fn link(address: str) -> Option<html.Url> {
+    if !address.starts_with("http://") && !address.starts_with("https://") { return .None }
+    (try html.Url.parse(address)).ok()
+}
+
+fn without_scheme(address: str) -> str {
+    address.strip_prefix("http://") ?? address.strip_prefix("https://") ?? address.clone()
+}

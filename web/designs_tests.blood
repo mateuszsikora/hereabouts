@@ -1,0 +1,38 @@
+namespace hereabouts.web
+
+test "every design and theme is found by its own id" {
+    for design in designs() {
+        assert design_named(design.id()) == .Some(design)
+        for theme in themes() {
+            assert Choice {}.with(.Some(design.id()), .Some(theme.id())) == Choice { design, theme }
+        }
+        assert !design.name().is_empty() && !design.about().is_empty()
+    }
+}
+
+test "unknown words change nothing" {
+    let chosen = Choice { theme: .Dark }
+    for word in ["", "DARK", "dark ", "\"><script>", "designs/../"] {
+        assert chosen.with(.Some(word.clone()), .Some(word.clone())) == chosen
+        assert design_named(word) == .None
+    }
+    assert chosen.with(.None, .None) == chosen
+}
+
+test "every design has the settings, says the theme and loads files that exist" {
+    let own = own(.Some([gallery()]), false)
+    for design in designs() {
+        for theme in themes() {
+            let html = design.page(servers(own), Choice { design, theme }).into_str()
+            assert html.contains("data-theme=\"${theme.id()}\"")
+            assert html.contains("<details id=\"settings\">") && html.contains("src=\"/settings.js\"")
+            assert html.split(" checked").len() == 3
+            assert html.contains("value=\"${theme.id()}\" checked") && html.contains("value=\"${design.id()}\" checked")
+            let files = html.split("\"/designs/${design.id()}/")
+            // Only the files of this design: a browser never loads those of the others.
+            assert files.len() > 1 && html.split("/designs/").len() == files.len()
+            for rest in files[1..] { assert design.file(rest.split("\"")[0]).is_some() }
+        }
+        assert design.file("../main").is_none()
+    }
+}

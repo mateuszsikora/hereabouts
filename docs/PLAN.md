@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, as a list and on a map, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -26,13 +26,16 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Published images | #15 | planned |
 | Public repository | #16 | planned |
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
+| Design Archipelago with its map, settings for theme and design | none | exists |
+
+The page and the map can already show many servers, also stale, dead and truncated ones, but the data has only this one until #12.
 
 ## 2. Technology
 
 ### 2.1 Language and toolchain
 
 - The program is written in **Blood**, toolchain **0.0.25**, pinned with `toolchain: "0.0.25"` in `package.blood`. The reasons and the costs are in [ADR 0007](ADR/0007-blood-instead-of-go.md).
-- The only dependencies are Blood's own packages, such as `http` and `html`. The page has no framework, and the scripts of the repository use only the standard library of Python and common shell tools. The tests of the page's script run in Node, without any package.
+- The only dependencies are Blood's own packages, such as `http` and `html`. The page has no framework: the map uses WebGL 2 directly. Its font, Archivo, is in the program ([ADR 0008](ADR/0008-the-map-and-the-font.md)), and the scripts of the repository use only the standard library of Python and common shell tools. The tests of the page's script run in Node, without any package.
 
 ### 2.2 Binary and image
 
@@ -58,7 +61,8 @@ The files of #3 to #7, #9 and #17 exist, the rest is planned. A directory is cre
 | `docker/` | `client` talks to the socket, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
 | `docker/multiports` | turns the YAML or JSON of `VIRTUAL_HOST_MULTIPORTS` into hosts and paths, with Blood's `yaml`; it resolves aliases and `<<`, moves lines that only YAML 1.2 refuses, and limits size, depth and work | #17 |
 | `docker/events`, `docker/settle` | `events` turns the event stream into news for the task in `main` and has the times for reading and reconnecting; `settle` has the current and the settled list | #7 |
-| `web/` | `servers` is the data behind the page and `GET /api/v1/servers`, `page` its HTML, `style` and `script` the two files it loads, `responses` the headers; `page_tests` covers `servers` and `page`, `script_tests.mjs` the script, `main_tests` the headers and the style; `testdata/` has the HTML that `page` and `script` must both build; later also `POST /peers` | #5, #12 |
+| `web/` | what all designs share: `servers` is the data behind the page and `GET /api/v1/servers`, `text` what every design says and links to, `designs` the list of designs and the choice of the visitor, `settings` its form and script, `responses` the headers; `main_tests` covers the routes and headers; `testdata/` has the answer of the API that the tests of a design use; later also `POST /peers` | #5, #12 |
+| `web/archipelago/` | one design: `page` is its HTML and the list of its files, `style`, `script`, `map` and `font` are those files; `script_tests.mjs` covers the scripts; `testdata/` has the HTML that `page` and `script` must both build | none |
 | `store/` | the file on disk | #8 |
 | `control/` | Unix socket and the client side of the subcommands | #8, #10 |
 | `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |
@@ -110,7 +114,7 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | `python3 -m unittest discover -s scripts/tests` | the scripts and the hook | exists |
 | `scripts/check-private.sh` | private names in the working tree; the hook does the same for commits | exists |
 | `blood check`, `blood lint`, `blood test` | the program | exists |
-| `node --test web/script_tests.mjs` | the script of the page, with a small DOM of its own | exists |
+| `node --test web/*_tests.mjs web/*/*_tests.mjs` | the scripts of the page, with a small DOM of its own; not the drawing of the map, because Node has no WebGL | exists |
 | `docker buildx build -f image/Dockerfile --platform linux/<arch> .` | the image builds; `<arch>` is `amd64` or `arm64` | exists |
 | the same with `--target check` | no instruction that old processors lack (§5.3) | exists |
 | the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, answers, and stops with exit code 0 within 5 seconds | exists |
