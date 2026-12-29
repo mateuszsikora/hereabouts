@@ -12,9 +12,17 @@ fn own_without_list() -> web.Own {
 }
 
 fn send(own: web.Own, request: http.ClientRequest) -> http.ClientResponse fails { http.ClientError } {
+    let kept = store.in_memory(false)
+    defer kept.release()
+    send_with(kept, own, request)?
+}
+
+fn send_with(kept: store.Store, own: web.Own, request: http.ClientRequest) -> http.ClientResponse
+    fails { http.ClientError }
+{
     let shared = Shared.new_mutex(own.clone())
     defer shared.release_mutex()
-    provide { Routes.Memory(shared), http.Call.Loopback } { http.Call.execute(request)? }
+    provide { Routes.Memory(shared, kept), http.Call.Loopback } { http.Call.execute(request)? }
 }
 
 fn get(path: str) -> http.ClientResponse fails { http.ClientError } {
@@ -100,6 +108,71 @@ test "the headers of the page and the API" {
         // All of it: without one of the `'self'` the browser blocks the style, the script or its requests.
         assert answer.header("Content-Security-Policy")
             == .Some("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    }
+}
+
+test "the page and the API warn when the file cannot be written" {
+    for unsaved in [false, true] {
+        let kept = store.in_memory(unsaved)
+        defer kept.release()
+        for path in ["/", "/api/v1/servers"] {
+            let answer = send_with(kept, new_own(), http.ClientRequest.get("http://local$path"))?
+            assert answer.text()?.contains(web.UNSAVED) == unsaved
+        }
+    }
+}
+
+/// What the start with this file logs, and whether the program goes on.
+fn open_file(path: str) -> (bool, str) needs { std.sys.Fs, std.sys.Random } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let goes_on = false
+        if open_store(path) is .Some(kept) {
+            goes_on = true
+            kept.release()
+        }
+        (goes_on, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "the log says what is wrong with the file" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let path = store.PATH
+        let (goes_on, log) = open_file(path)?
+        assert goes_on
+        assert log == "cannot write $path: No such file or directory. Solve that and restart the container: this server may have another ID then, and addresses that were added may be missing\n"
+
+        std.sys.Fs.make_dir_all("/data")?
+        assert open_file(path)? == (true, "")
+        std.sys.Fs.write(path, std.bytes.of_str("hunter2"))?
+        let (still, unreadable) = open_file(path)?
+        assert still
+        assert unreadable == "$path is not JSON with a version. This server starts with a new ID and without the addresses that were added. The old file is kept as $path.corrupt\n"
+
+        // Nothing can be renamed over a directory.
+        std.sys.Fs.remove("$path.corrupt")?
+        std.sys.Fs.make_dir_all("$path.corrupt")?
+        std.sys.Fs.write(path, std.bytes.of_str("hunter2"))?
+        let (also, not_renamed) = open_file(path)?
+        assert also
+        assert not_renamed.contains(". The old file stays where it is\ncannot write $path: ")
+        assert std.sys.Fs.read_text(path)? == "hunter2"
+
+        std.sys.Fs.write(path, std.bytes.of_str("{\"version\":2}"))?
+        let (stops, newer) = open_file(path)?
+        assert !stops
+        assert newer.starts_with("cannot start: $path has version 2 ")
+    }
+}
+
+test "without a socket for the subcommands the program goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let kept = store.in_memory(false)
+        defer kept.release()
+        provide { std.sys.Stdio.Capture } {
+            answer_subcommands("/nowhere/hereabouts.sock", kept, [])
+            assert std.sys.Stdio.Capture.stderr_text()?
+                == "cannot use /nowhere/hereabouts.sock: No such file or directory. The subcommand forget does not work. A read-only container needs tmpfs: /run\n"
+        }
     }
 }
 
@@ -660,9 +733,10 @@ test "healthcheck without a server" {
 
 test "subcommands" {
     let cases: Vec<(Vec<str>, Command)> = [
-        ([], .Serve), (["healthcheck"], .Healthcheck), (["forget"], .Unknown), ([""], .Unknown),
-        (["healthcheck", "more"], .Unknown),
+        ([], .Serve), (["healthcheck"], .Healthcheck), ([""], .Unknown), (["healthcheck", "more"], .Unknown),
+        (["forget", "dash.example.lan"], .Forget { address: "dash.example.lan" }),
+        (["forget"], .Unknown), (["forget", "a.example.lan", "b.example.lan"], .Unknown),
     ]
     for (args, expected) in cases { assert command(args) == expected }
-    assert USAGE.contains("\n  healthcheck ")
+    assert USAGE.contains("\n  healthcheck ") && USAGE.contains("\n  forget <address> ")
 }

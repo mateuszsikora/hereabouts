@@ -537,11 +537,13 @@ Two addresses of dashboards are the same when their canonical forms are equal:
 - `manual` holds the addresses added in the page (§7.5). They never expire.
 - `learned` holds addresses from other servers' entries. They disappear together with the entry, after 7 days without a sign of life (§6.1). After a restart the 7 days begin again, because the time of the last sign of life is not stored.
 - Addresses from `PEERS` are **not** stored: the environment is their source.
-- Addresses are in the canonical form (§8.3).
+- Addresses are in the canonical form (§8.3). Another spelling in a file that somebody edited is accepted and brought to that form.
+- An unknown field is ignored, and gone after the next write.
 
 ### 8.5 When and how the file is written
 
 - It is written at start and when an address or the ID changes, and at no other time. SD cards wear out.
+- A write that failed is not repeated by itself. The next change writes everything, and so does adding the same address once more, or forgetting one that the file still has. The warning is there until a write succeeds, so it says to restart the container after solving the cause.
 - A temporary file is written in the same directory, flushed to disk and renamed over the old one, and the directory is flushed. A power cut leaves the old file or the new one, never half of one.
 
 ### 8.6 Checks of the file at start
@@ -555,6 +557,10 @@ The program does one complete write at every start, including the rename. Trying
 | the file cannot be read as our JSON | a clear message, the file is renamed to `state.json.corrupt`, the program starts with a new ID |
 | `version` is higher than we know | exit with code 1: the file belongs to a newer version |
 | any other error when writing, such as a full disk | a warning in the log and on the page; the program goes on |
+
+- "Cannot be read as our JSON" means every file that is not as §8.4 says, for example with an ID or an address that is not valid, and also one that the disk does not give back.
+- A mounted single file is a reason to stop also when the write fails earlier for another reason, such as a read-only container. The program finds it in the list of its mounts then.
+- A file that cannot be read is never overwritten. When it cannot be renamed, that counts as an error when writing, and the next write tries it again.
 
 ### 8.7 Control socket
 
@@ -573,7 +579,10 @@ An unknown subcommand prints the list of subcommands and exits with 2.
 
 - The address may be written in any form that §8.3 accepts.
 - Not a manual address: exit code 1, with a message. When it comes from `PEERS`, the message says to change `PEERS`. When it was learned from another server, it says that it disappears by itself.
+- A manual address that also comes from `PEERS` or from another server is removed, and the same messages say why it is still used.
+- The file cannot be written: exit code 1. The address is gone from memory, and the message says that it may come back after a restart. The same command tries the file again when the file still has the address. When it never got there, nothing is left to forget, and the address counts as unknown.
 - The program does not answer: exit code 1, "hereabouts is not running in this container".
+- Without an address, or with more than one, it prints the list of subcommands and exits with 2.
 
 **`hereabouts debug`** prints, for people:
 

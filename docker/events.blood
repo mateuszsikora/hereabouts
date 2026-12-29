@@ -67,7 +67,7 @@ priv fn read_events(socket: str, max: u64, news: std.sync.Channel<StreamNews>)
     let received = std.bytes.Bytes.new()
     let line = std.bytes.Bytes.new()
     // `recv_upto` notices a cancel only when it has to wait.
-    while !std.tasks.scope_cancelled() && std.sys.Net.recv_upto(fd, mut received, READ_BYTES)? > 0 {
+    while !std.tasks.scope_cancelled() && std.sys.Net.recv_upto(fd, mut received, hereabouts.unix.READ_BYTES)? > 0 {
         for b in received.view_of() {
             if b != '\n' {
                 if line.len() >= max { fail ReadError.TooLarge { path: EVENTS } }
@@ -76,7 +76,7 @@ priv fn read_events(socket: str, max: u64, news: std.sync.Channel<StreamNews>)
             }
             match part {
                 .Status => {
-                    let code = parse_status(line.to_str() ?? "") ?? fail ReadError.Unreadable { path: EVENTS }
+                    let code = hereabouts.unix.parse_status(line.to_str() ?? "") ?? fail ReadError.Unreadable { path: EVENTS }
                     if code != 200 { fail ReadError.Status { path: EVENTS, code } }
                     part = .Headers
                 },

@@ -82,6 +82,8 @@ In a second terminal, this answers `200` with the body `ok`:
 curl -i localhost:8080/healthz
 ```
 
+Outside a container there is usually no `/data`, so the log and the page warn that `/data/state.json` cannot be written, and every start has a new ID. Nothing else depends on it. On macOS there is no `/run` either, so `forget` does not work there.
+
 Ctrl-C stops the program, and `docker stop example-gallery` the container.
 
 ## Branches
@@ -117,9 +119,10 @@ Closes #4
 | `python3 scripts/check-refs.py` | always; it reads files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
 | the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |
+| `image/state-test.sh <image>` | after a change in `store/`, `control/` or the start of the program; it needs Docker and a new image |
 | `scripts/check-private.sh` | before a commit |
 
-CI runs all of them except `check-private.sh`, on every pull request and on `main` (PLAN §5.2).
+CI runs all of them except `check-private.sh`, on every pull request and on `main` (PLAN §5.2). `state-test.sh` runs there only for amd64.
 
 `check-refs.py` also prints hints: a reference whose surroundings have nothing in common with the heading it points at. Look at them. They are not errors.
 

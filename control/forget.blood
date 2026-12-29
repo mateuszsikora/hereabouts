@@ -1,0 +1,66 @@
+/// The subcommand `forget` (spec §8.8): what the running program does, and the side that asks it.
+namespace hereabouts.control
+
+struct Reply { code: u16, text: str }
+
+/// Removes a manual address, in any spelling, and says what happened. Whoever asked gets the reply,
+/// and the log keeps what was done.
+fn forget(store: hereabouts.store.Store, peers: Vec<str>, typed: str) -> Reply
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    let url = hereabouts.address.canonical(typed) catch {
+        e => {
+            let address = if typed.trim().is_empty() { "the address" } else { typed.clone() }
+            return Reply { code: 400, text: "$address ${e.text()}" }
+        },
+    }
+    let lines: Vec<str> = []
+    let code = 404u16
+    try {
+        if store.remove_manual(url)? {
+            code = 200
+            lines.push("forgot $url")
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            code = 500
+            lines.push("forgot $url, but it may come back after a restart, because the file cannot be written: ${kind.message()}. Solve that and forget it again")
+        },
+    }
+    if code != 404 { std.sys.Stdio.eprintln(lines[0]) }
+    if peers.contains(url) {
+        lines.push("$url comes from PEERS: change PEERS and create the container again")
+    }
+    if store.state().has_learned(url) {
+        lines.push("$url was learned from another server: it disappears by itself, 7 days after the last sign of life of that server")
+    }
+    if lines.is_empty() { lines.push("$url is not an address that was added here") }
+    Reply { code, text: std.text.join(lines, "\n") }
+}
+
+/// How long the running program may take. It writes to the disk, and an SD card can be slow.
+const FORGET_MS: i64 = 30_000
+
+priv const MAX_ANSWER_BYTES: u64 = 64 * 1024
+
+/// Asks the running program to forget an address, and returns the exit code.
+fn ask_to_forget(socket: str, address: str, limit_ms: i64) -> u8
+    needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks }
+{
+    let answer = try {
+        with_timeout(std.time.millis(limit_ms)) {
+            hereabouts.unix.ask(socket, .{ method: "POST", path: FORGET, body: address.clone() }, MAX_ANSWER_BYTES)?
+        }
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("hereabouts is not running in this container")
+            return 1
+        },
+    }
+    if answer.code != 200 {
+        std.sys.Stdio.eprintln(answer.body)
+        return 1
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("${answer.body}\n")) ?? ()
+    0
+}

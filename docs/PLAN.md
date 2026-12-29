@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, as a list and on a map, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. That list and the merging of entries (`exchange/`) are not used by anything before #10. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, as a list and on a map, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Nothing adds an address before #10 and #12, and the settled list and the merging of entries (`exchange/`) are not used by anything before #10. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -16,7 +16,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Page of one server, configuration, canonical address | #5 | exists |
 | Image for amd64 and arm64, `healthcheck` | #6 | exists |
 | Docker events, settled list | #7 | exists |
-| File on disk, control socket, `forget` | #8 | planned |
+| File on disk, control socket, `forget` | #8 | exists |
 | Merging and availability | #9 | exists |
 | Exchange over HTTP, `debug` | #10 | planned |
 | When and where to send | #11 | planned |
@@ -49,27 +49,28 @@ The page and the map can already show many servers, also stale, dead and truncat
 
 ### 3.1 Files of the program
 
-The files of #3 to #7, #9 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #9 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
 | `package.blood`, `package.lock` | package and pinned toolchain | #3 |
-| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, follows Docker, logs what changed and moves changes that last to the settled list, and has the subcommand `healthcheck`; later also the other tasks and subcommands | #3 |
-| `main_tests.blood` | tests of the routes, without a socket, of following a Docker that the test plays, of the log, and of the subcommands. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
+| `main.blood` | wiring only: reads the environment, has the routes, starts the server and stops it on a signal, follows Docker, logs what changed and moves changes that last to the settled list, opens the file on disk, answers subcommands on the control socket, and has the subcommand `healthcheck`; later also the other tasks and subcommands | #3 |
+| `main_tests.blood` | tests of the routes, without a socket, of following a Docker that the test plays, of the log, and of the subcommands that `main` has. The tests of a module are next to it, in `<module>_tests.blood`; for a directory where that is not so, its row says where they are | #3 |
 | `config.blood` | checks the environment variables that `main` read, once, at start | #5 |
 | `address.blood` | canonical form of a dashboard address | #5 |
-| `docker/` | `client` talks to the socket, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
+| `unix.blood` | one HTTP request over a Unix socket, for `docker/client` and `control/forget`, whose tests cover it | #4, #8 |
+| `docker/` | `client` asks Docker, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
 | `docker/multiports` | turns the YAML or JSON of `VIRTUAL_HOST_MULTIPORTS` into hosts and paths, with Blood's `yaml`; it resolves aliases and `<<`, moves lines that only YAML 1.2 refuses, and limits size, depth and work | #17 |
 | `docker/events`, `docker/settle` | `events` turns the event stream into news for the task in `main` and has the times for reading and reconnecting; `settle` has the current and the settled list | #7 |
 | `web/` | what all designs share: `servers` is the data behind the page and `GET /api/v1/servers`, `text` what every design says and links to, `designs` the list of designs and the choice of the visitor, `settings` its form and script, `responses` the headers; `main_tests` covers the routes and headers; `testdata/` has the answer of the API that the tests of a design use; later also `POST /peers` | #5, #12 |
 | `web/archipelago/` | one design: `page` is its HTML and the list of its files, `style`, `script`, `map` and `font` are those files; `script_tests.mjs` covers the scripts; `testdata/` has the HTML that `page` and `script` must both build | none |
-| `store/` | the file on disk | #8 |
-| `control/` | Unix socket and the client side of the subcommands | #8, #10 |
+| `store/` | `state` is what is kept and its JSON, `file` has it in memory and on disk, with the checks at start | #8 |
+| `control/` | `server` is the Unix socket with its routes, `forget` both sides of that subcommand; `control_tests` covers both; later also `debug` | #8, #10 |
 | `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |
-| `blood-lint.json` | allows public functions that only tests call, because nothing uses `exchange/` yet; #10 removes it | #9 |
+| `blood-lint.json` | allows public functions that only tests call, because nothing uses `exchange/` and the functions of `store/` that add addresses yet; whichever of #10 and #12 comes last removes it | #9 |
 | `exchange/wire`, `exchange/server`, `exchange/client` | messages, endpoint, sending to one address | #10 |
 | `exchange/schedule`, `exchange/targets` | when and where to send | #11 |
-| `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, and `smoke-test.sh`, which starts and stops an image. The tests of the instruction check are in `scripts/tests/` | #6 |
+| `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, and `state-test.sh`, which tests the file and `forget` in containers. The tests of the instruction check are in `scripts/tests/` | #6, #8 |
 | `e2e/` | scenarios with containers | #13 |
 
 ### 3.2 Files of the repository
@@ -80,24 +81,26 @@ These exist: `docs/`, `scripts/` with its tests, `.githooks/`, `.github/` with t
 
 ### 4.1 Server and tasks
 
-This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and the tasks for Docker exist; no route uses the pool yet.
+This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool, the tasks for Docker and the control socket exist; no route uses the pool yet.
 
 - `http.BoundServer.run_on_signals` runs one poll loop. The fast routes, such as `/` and `/api/v1/exchange`, are answered on it from memory. They are an `http.App` layer, which `http.Exchange.FromApp` turns into the `http.Exchange` that the server needs; `http.Call.Loopback` tests an `http.App` without a socket.
 - A route that waits, such as `POST /peers`, has `http.BodyPlan.Worker` and runs in an `http.WorkerPool`, through `http.WorkerLane.FromPool`.
 - `/api/v1/exchange` stays off the pool, so that waiting handlers cannot starve it.
-- Background work is `fork`ed in the same `scope`: following Docker, sending, and the control socket as a second server.
+- Background work is `fork`ed in the same `scope`: following Docker, sending, and the control socket as a second server. That one has a poll loop of its own, so `forget` may wait there for the disk without delaying the page.
 - A round of requests runs in parallel with `http.Client.execute_all` and the reactor client, with `allow_http` and `allow_private_ips` switched on.
-- Docker is read through a small HTTP client of our own over the Unix socket, because `http.Client` cannot use one. One reading takes 5 seconds at most, all its requests together, and one answer has 8 MiB at most. It runs next to the server, so a slow Docker does not delay the start, and a request for the page never waits for it.
+- Docker and the control socket are asked through a small HTTP client of our own (`unix.blood`), because `http.Client` cannot use a Unix socket. One reading of Docker takes 5 seconds at most, all its requests together, and one answer has 8 MiB at most. It runs next to the server, so a slow Docker does not delay the start, and a request for the page never waits for it.
 - One task follows the events and only says that something changed. A second one reads the list, after the stream is open, so that no change is lost between the two. Only when the stream cannot be opened does it try a reading without it, at the start and every 5 minutes (spec §2.7). It collects events for 200 ms before a reading. The stream has no limit on time; a Docker that is gone without closing it is noticed by the reading every 5 minutes. A failed reading opens the stream again too.
 - A third task looks every second whether a change has lasted long enough. The page and the exchange find both lists in `web.Own`: `lists.current` and `lists.settled`. `Lists.update` and `Lists.tick` say whether the settled list changed, which is when #11 sends.
 
 ### 4.2 Pure modules
 
-Everything that decides something is a function of its parameters, without network, disk or clock: `docker/multiports`, `docker/services`, `docker/settle`, `address`, `config`, `exchange/entry`, `exchange/registry`, `exchange/wire`, `exchange/schedule`, `exchange/targets`. Time is always a parameter. That is why their tests do not wait.
+Everything that decides something is a function of its parameters, without network, disk or clock: `docker/multiports`, `docker/services`, `docker/settle`, `address`, `config`, `store/state`, `exchange/entry`, `exchange/registry`, `exchange/wire`, `exchange/schedule`, `exchange/targets`. Time is always a parameter. That is why their tests do not wait.
 
 ### 4.3 State and clocks
 
 - Shared state is behind `std.sync.Shared.new_mutex`. What is needed is copied under the lock, and rendering and decoding happen outside it, so that a slow client never holds it.
+- What is kept on disk has two locks, one for the memory and one for the file. Writing can take seconds on an SD card, and only the lock of the file is held meanwhile. The newest state is always the last one written, and a state that the file has already is not written again.
+- The functions of `store/` that change something wait for the disk. They do not belong on the poll loop, which matters for `/api/v1/exchange` (#10).
 - Every wait and every age uses the monotonic clock. The wall clock is used only for our own `time` (spec §3.3).
 
 ### 4.4 Data from outside
@@ -118,11 +121,12 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | `docker buildx build -f image/Dockerfile --platform linux/<arch> .` | the image builds; `<arch>` is `amd64` or `arm64` | exists |
 | the same with `--target check` | no instruction that old processors lack (§5.3) | exists |
 | the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, answers, and stops with exit code 0 within 5 seconds | exists |
+| `image/state-test.sh <image>` | the ID and the addresses last, `forget` works after a restart and after a kill, and the checks at start (spec §8.6), in real containers; it needs an image for the processor of this machine | exists |
 | `docker/testdata/record.sh` | nothing by itself: it records the answers of the newest Docker for the tests, before every release | exists |
 
 ### 5.2 CI
 
-One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. #13 adds the scenarios.
+One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. `state-test.sh` runs only for amd64, because it needs an image for the processor of the machine. #13 adds the scenarios.
 
 ### 5.3 Old processors
 

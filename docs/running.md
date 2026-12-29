@@ -24,6 +24,7 @@ nginx-proxy has to run already, on a Docker network that the dashboard joins too
 docker run --detach --name hereabouts --restart unless-stopped \
   --network proxy \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  -v hereabouts:/data \
   -e VIRTUAL_HOST=dashboard.server-a.example.lan \
   hereabouts
 ```
@@ -41,6 +42,24 @@ When the page does not come, `docker logs hereabouts` says what is wrong with th
 Docker asks the program every 30 seconds whether it answers, so `docker ps` says `healthy` about 30 seconds after the start. Healthy means that the program answers, nothing more: it also stays healthy when it cannot read Docker, and the page then has a warning.
 
 `docker exec hereabouts /hereabouts healthcheck` asks at once. Without an answer it says why and exits with 1.
+
+## What it keeps
+
+The dashboard keeps its ID and the addresses of other dashboards in `/data/state.json`. `-v hereabouts:/data` puts that into a volume, so a new container is still the same server for the others. Without it, every new container is a new server that knows nobody.
+
+- **Mount a directory or a volume at `/data`, never the single file.** The file is replaced as a whole, so that a power cut cannot leave half of it, and a mounted file cannot be replaced. The program stops at once then and says so.
+- Two dashboards must not share a volume.
+- When the file cannot be written, for example because the disk is full, the dashboard goes on. The page has a warning, and the log says why. Solve that and restart the container: the warning stays until the file is written again, and that happens at a start or when an address changes.
+- A file that cannot be read is kept as `state.json.corrupt`, and the dashboard starts as a new server.
+- With `--read-only`, the container also needs `--tmpfs /run`, or `tmpfs: /run` in Compose. Otherwise the subcommand `forget` does not work.
+
+## Forget an address
+
+```sh
+docker exec hereabouts /hereabouts forget dashboard.server-b.example.lan
+```
+
+This removes the address of another dashboard that was added in the page. The page cannot add one yet (#12). For an address from `PEERS`, change `PEERS` instead. One that came from another server disappears by itself, 7 days after that server was last heard of.
 
 ## Root and docker.sock
 

@@ -1,0 +1,95 @@
+/// What the program keeps across restarts, and its text in `/data/state.json` (spec §8.4). Pure
+/// functions, without the disk.
+namespace hereabouts.store
+
+/// The only `version` of the file so far.
+const VERSION: u64 = 1
+
+@derive(Eq, Show)
+struct State {
+    /// 32 lowercase hexadecimal digits.
+    id: str,
+    /// The addresses that somebody added in the page, in canonical form (spec §8.3).
+    manual: Vec<str> = [],
+    /// Sorted, so that the same addresses in another order are not a change.
+    learned: Vec<Learned> = [],
+}
+
+/// An address that came from another server's entry.
+@derive(Eq, Show, std.Json)
+struct Learned { id: str, url: str }
+
+/// Why a text is not a state.
+@derive(Eq, Show)
+enum BadState {
+    Newer { version: u64 },
+    /// Completes a sentence that starts with the file.
+    Unreadable { problem: str },
+}
+
+@derive(Copy, std.Json)
+priv struct Versioned { version: u64 }
+
+@derive(std.Json)
+priv struct Stored { version: u64, id: str, manual: Vec<str>, learned: Vec<Learned> }
+
+fn encode(state: State) -> str {
+    let stored = Stored {
+        version: VERSION, id: state.id.clone(), manual: state.manual.clone(), learned: state.learned.clone(),
+    }
+    "${std.json.encode(stored)}\n"
+}
+
+/// Everything in the file has to be as we write it. Whoever edited it by hand may have used another
+/// spelling of an address, so that is accepted.
+fn decode(text: str) -> State fails { BadState } {
+    // The version alone first: a newer file may differ in everything else.
+    let version = (std.json.decode<Versioned>(text) ?? fail unreadable("is not JSON with a version")).version
+    if version > VERSION { fail BadState.Newer { version } }
+    if version != VERSION { fail unreadable("has the version $version, which never existed") }
+    let stored = std.json.decode<Stored>(text) ?? fail unreadable("lacks a field, or has one of the wrong type")
+    if !hereabouts.exchange.is_id(stored.id) { fail unreadable("has no valid id") }
+    let state = State { id: stored.id.clone() }
+    for url in stored.manual { let _ = state.add_manual(canonical(url)?) }
+    let learned: Vec<Learned> = []
+    for one in stored.learned {
+        if !hereabouts.exchange.is_id(one.id) { fail unreadable("has a learned address without a valid id") }
+        learned.push(Learned { id: one.id.clone(), url: canonical(one.url)? })
+    }
+    let _ = state.replace_learned(move learned)
+    state
+}
+
+priv fn canonical(url: str) -> str fails { BadState } {
+    hereabouts.address.canonical(url) ?? fail unreadable("has an address that is not one of a dashboard")
+}
+
+priv fn unreadable(problem: str) -> BadState { .Unreadable { problem: problem.clone() } }
+
+/// False when it was there already. `url` is in canonical form.
+fn State.add_manual(mut s: State, url: str) -> bool {
+    if s.manual.contains(url) { return false }
+    s.manual.push(url.clone())
+    true
+}
+
+/// False when it was not there. `url` is in canonical form.
+fn State.remove_manual(mut s: State, url: str) -> bool {
+    let left = [one.clone() for one in s.manual if one != url]
+    let removed = left.len() < s.manual.len()
+    s.manual = left
+    removed
+}
+
+/// False when nothing changed. `learned` is everything that is known now, with addresses in
+/// canonical form.
+fn State.replace_learned(mut s: State, move learned: Vec<Learned>) -> bool {
+    learned.sort_by { (a: Learned, b: Learned) -> Ordering =>
+        if a.id == b.id { a.url.cmp(b.url) } else { a.id.cmp(b.id) }
+    }
+    if s.learned == learned { return false }
+    s.learned = learned
+    true
+}
+
+fn State.has_learned(s: State, url: str) -> bool { s.learned.any { one => one.url == url } }

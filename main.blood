@@ -26,7 +26,7 @@ const DESIGN_FILE: u32 = 5
 
 /// Routes answered from memory. They run on the poll loop, so a handler here must never wait:
 /// a route that waits gets `http.BodyPlan.Worker` and an `http.WorkerHandler` (PLAN §4.1).
-layer Routes.Memory(own: view Shared<Mutex<web.Own>>): http.App {
+layer Routes.Memory(own: view Shared<Mutex<web.Own>>, kept: view store.Store): http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", HEALTHZ)?
         b.add(.Get, "/", PAGE)?
@@ -39,8 +39,8 @@ layer Routes.Memory(own: view Shared<Mutex<web.Own>>): http.App {
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
         match req.route_id() {
-            PAGE => web.page_response(shown(own), web.choice_of(req)),
-            SERVERS => web.servers_response(shown(own)),
+            PAGE => web.page_response(shown(own, kept), web.choice_of(req)),
+            SERVERS => web.servers_response(shown(own, kept)),
             SETTINGS_SAVED => web.settings_response(web.choice_sent(req)),
             SETTINGS_SCRIPT => web.script_response(web.SETTINGS),
             DESIGN_FILE => design_file(req.param(0) ?? "", req.param(1) ?? ""),
@@ -55,8 +55,10 @@ fn design_file(id: str, file: str) -> http.Response {
 }
 
 /// Copies under the lock and renders outside it, so that a slow client never holds it (PLAN §4.3).
-fn shown(own: view Shared<Mutex<web.Own>>) -> web.Servers {
-    web.servers(own.with_mutex { mut now => now.clone() })
+fn shown(own: view Shared<Mutex<web.Own>>, kept: view store.Store) -> web.Servers {
+    let known = own.with_mutex { mut now => now.clone() }
+    known.unsaved = kept.is_unsaved()
+    web.servers(known)
 }
 
 /// Writes one event as one line to standard error.
@@ -273,13 +275,43 @@ fn own_at_start(settings: config.Config) -> web.Own {
     web.Own { name: settings.name.clone() ?? address.host(settings.url), url: settings.url.clone() }
 }
 
+/// Our ID and the addresses that we know, from the file, or `.None` after logging why the program
+/// cannot start with it (spec §8.6).
+fn open_store(path: str) -> Option<store.Store> from {} needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let (kept, opened) = store.open(path) catch {
+        e => { log("cannot start: ${e.text(path)}"); return .None },
+    }
+    if opened.unreadable is .Some(problem) {
+        let old = if opened.set_aside { "is kept as $path.corrupt" } else { "stays where it is" }
+        log("$path $problem. This server starts with a new ID and without the addresses that were added. The old file $old")
+    }
+    if opened.unwritten is .Some(e) {
+        log("cannot write $path: ${e.kind.message()}. Solve that and restart the container: this server may have another ID then, and addresses that were added may be missing")
+    }
+    .Some(move kept)
+}
+
+/// Answers the subcommands until it is cancelled. The program goes on without them (spec §8.7).
+fn answer_subcommands(socket: str, kept: view store.Store, peers: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    try { control.serve(socket, kept, peers)? } catch {
+        std.sys.IoError { kind, .. } => {
+            log("cannot use $socket: ${kind.message()}. The subcommand forget does not work. A read-only container needs tmpfs: /run")
+        },
+        _ => log("cannot use $socket: two routes are the same"),
+    }
+}
+
 /// What the program was started to do.
-@derive(Copy, Eq, Show)
-enum Command { Serve, Healthcheck, Unknown }
+@derive(Eq, Show)
+enum Command { Serve, Healthcheck, Forget { address: str }, Unknown }
 
 fn command(args: [str]) -> Command {
     if args.is_empty() { return .Serve }
-    if args == ["healthcheck"] { .Healthcheck } else { .Unknown }
+    if args == ["healthcheck"] { return .Healthcheck }
+    if args.len() == 2 && args[0] == "forget" { return .Forget { address: args[1].clone() } }
+    .Unknown
 }
 
 /// Every subcommand, for somebody who typed one that does not exist.
@@ -288,7 +320,8 @@ const USAGE: str = """
     Without a subcommand the dashboard starts.
 
     subcommands:
-      healthcheck  exits with 0 when the dashboard in this container answers, otherwise with 1
+      forget <address>  removes the address of another dashboard that was added in the page
+      healthcheck       exits with 0 when the dashboard in this container answers, otherwise with 1
     """
 
 /// Whether the dashboard on this port answers. When it does not, the log says why: Docker keeps it
@@ -319,6 +352,7 @@ pub fn main() -> u8 {
                     if is_healthy(PORT, HEALTHCHECK_MS) { 0 } else { 1 }
                 }
             },
+            .Forget { address } => return control.ask_to_forget(control.SOCKET, address, control.FORGET_MS),
             .Unknown => { log(USAGE); return 2 },
         }
         log("hereabouts $VERSION")
@@ -326,9 +360,12 @@ pub fn main() -> u8 {
         let own = Shared.new_mutex(own_at_start(settings))
         defer own.release_mutex()
         try {
-            // Before the port opens, so that no signal finds the program without a handler.
+            // Before the file is written, which can take a while, and before the port opens, so that no
+            // signal finds the program without a handler.
             let signals = std.sys.Signals.open([.Int, .Term])?
             defer signals.close() ?? ()
+            let .Some(kept) = open_store(store.PATH) else { return 1 }
+            defer kept.release()
             let pool = http.WorkerPool.new(http.WorkerConfig {})?
             defer pool.release()
             let (server, handle) = http.BoundServer.bind(http.ServerConfig {
@@ -339,7 +376,7 @@ pub fn main() -> u8 {
             defer handle.release()
             log("listening on port $PORT")
             provide {
-                Routes.Memory(own), http.Exchange.FromApp,
+                Routes.Memory(own, kept), http.Exchange.FromApp,
                 // No route needs a worker yet, so nothing handles one.
                 http.WorkerHandler.None, http.WorkerLane.FromPool(pool),
                 http.SseHub.None, http.Ticker.None, http.PipeLane.None,
@@ -353,6 +390,8 @@ pub fn main() -> u8 {
                     defer following.cancel()
                     let settling = fork { settle_lists(own, SETTLE_EVERY_MS)? }
                     defer settling.cancel()
+                    let answering = fork { answer_subcommands(control.SOCKET, kept, settings.peers) }
+                    defer answering.cancel()
                     server.run_on_signals(signals)?
                 }
             }
