@@ -60,3 +60,42 @@ jobs:
 
       - name: tests of the scripts
         run: python3 -m unittest discover -s scripts/tests
+
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            processor: Nehalem
+          - arch: arm64
+            processor: cortex-a53
+    name: image (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BUILD: docker buildx build --file image/Dockerfile --platform linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: build
+        run: |
+          $BUILD --tag hereabouts:${{ matrix.arch }} --load .
+          docker image inspect --format 'size: {{.Size}} bytes' hereabouts:${{ matrix.arch }}
+
+      # Each check runs whatever the other one says: neither is enough alone (PLAN §5.3).
+      - name: start and stop on an emulated ${{ matrix.processor }}
+        if: ${{ !cancelled() }}
+        run: |
+          $BUILD --target old --tag hereabouts-old:${{ matrix.arch }} --load .
+          image/smoke-test.sh hereabouts-old:${{ matrix.arch }} --init
+
+      - name: instructions
+        if: ${{ !cancelled() }}
+        run: $BUILD --target check --progress plain .
+
+      - name: start and stop without emulation
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        run: image/smoke-test.sh hereabouts:amd64

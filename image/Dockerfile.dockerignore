@@ -1,0 +1,10 @@
+# Only what the build reads. The first line leaves everything out, the others bring files back.
+*
+!package.lock
+!**/*.blood
+!image/check-instructions.sh
+!image/allowed-instructions.txt
+**/*_tests.blood
+.blood
+.git
+.context

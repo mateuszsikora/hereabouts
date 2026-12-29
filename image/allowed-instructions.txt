@@ -1,0 +1,16 @@
+# Functions that may have instructions which old processors lack (PLAN §5.3).
+#
+# architecture, function, why it is safe: how the caller makes sure that the processor can do it.
+# All of them belong to the cryptography of Blood, which has a second version in plain code. The
+# reasons were read in the disassembly of the binary.
+
+arm64 __blood_aes_ctr_arm      called only when getauxval(AT_HWCAP) has the bit for AES
+arm64 __blood_ghash_arm        called only when getauxval(AT_HWCAP) has the bit for PMULL
+arm64 __blood_ghash_pows_arm   called only when getauxval(AT_HWCAP) has the bit for PMULL
+arm64 __blood_sha256_arm       called only when getauxval(AT_HWCAP) has the bit for SHA2
+arm64 __blood_sha512_arm       called only when getauxval(AT_HWCAP) has the bit for SHA512
+
+amd64 __blood_aes_ctr_x86      called only when CPUID reports AES-NI
+amd64 __blood_ghash_x86        called only when CPUID reports PCLMULQDQ
+amd64 __blood_ghash_pows_x86   called only when CPUID reports PCLMULQDQ
+amd64 __blood_sha256_shani     called only when CPUID reports SHA

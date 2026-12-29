@@ -51,7 +51,8 @@ Stage new files by name first, because `check-refs.py` reads only what Git track
 | Changed | Run |
 |---|---|
 | anything | `python3 scripts/check-refs.py` and `scripts/check-private.sh` |
-| `scripts/`, `.githooks/` | `python3 -m unittest discover -s scripts/tests` |
+| `scripts/`, `.githooks/`, `image/check-instructions.sh` | `python3 -m unittest discover -s scripts/tests` |
+| `image/`, the toolchain, a package | the targets `check` and `old` of `image/Dockerfile`, for both architectures (PLAN §5.1) |
 | the program | `blood check`, `blood lint`, `blood test` |
 | `web/` | the same, and `node --test web/script_tests.mjs` |
 

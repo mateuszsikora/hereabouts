@@ -115,7 +115,8 @@ Closes #4
 | `blood check`, `blood lint`, `blood test` | after a change in the program |
 | `node --test web/script_tests.mjs` | after a change in `web/` |
 | `python3 scripts/check-refs.py` | always; it reads files that Git tracks, so `git add` new ones first |
-| `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/` or `.githooks/` |
+| `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
+| the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |
 | `scripts/check-private.sh` | before a commit |
 
 CI runs all of them except `check-private.sh`, on every pull request and on `main` (PLAN §5.2).
