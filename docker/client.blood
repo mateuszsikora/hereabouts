@@ -1,5 +1,4 @@
-/// Reads the containers of this machine over Docker's Unix socket (spec §2.7). `http.Client`
-/// cannot use a Unix socket, so this is a small client of our own (PLAN §4.1).
+/// Reads the containers of this machine over Docker's Unix socket (spec §2.7).
 namespace hereabouts.docker
 
 /// How long one reading may take, all requests together, and how large one answer may be.
@@ -97,32 +96,12 @@ priv fn is_id(id: str) -> bool {
     !id.is_empty() && std.bytes.of_str(id).all { b => is_letter_or_digit(b) }
 }
 
-priv struct Answer { code: u64, body: str }
-
-/// One request over HTTP/1.0: the body is never chunked, and it ends when Docker closes.
-priv fn get(socket: str, path: str, max: u64) -> Answer
+priv fn get(socket: str, path: str, max: u64) -> hereabouts.unix.Answer
     needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, ReadError }
 {
-    let fd = std.sys.Unix.connect(socket)?
-    defer std.sys.Net.close(move fd) ?? ()
-    std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.0\r\nHost: docker\r\n\r\n"))?
-    let received = std.bytes.Bytes.new()
-    while std.sys.Net.recv_upto(fd, mut received, READ_BYTES)? > 0 {
-        if received.len() > max { fail ReadError.TooLarge { path: path.clone() } }
+    try { hereabouts.unix.ask(socket, .{ path: path.clone() }, max)? } catch {
+        hereabouts.unix.BadAnswer.TooLarge => fail ReadError.TooLarge { path: path.clone() },
+        hereabouts.unix.BadAnswer.Unreadable => fail ReadError.Unreadable { path: path.clone() },
+        _ => ?,
     }
-    parse_answer(received) ?? fail ReadError.Unreadable { path: path.clone() }
-}
-
-priv const READ_BYTES: u64 = 64 * 1024
-
-priv fn parse_answer(received: std.bytes.Bytes) -> Answer fails { Unreadable } {
-    let text = received.to_str() ?? fail Unreadable {}
-    let parts = text.split_once("\r\n\r\n") ?? fail Unreadable {}
-    Answer { code: parse_status(parts.before)?, body: parts.after.clone() }
-}
-
-/// The code in an answer that begins like this.
-priv fn parse_status(head: str) -> u64 fails { Unreadable } {
-    if !head.starts_with("HTTP/1.") { fail Unreadable {} }
-    std.num.parse_u64(head.split(" ").get(1) ?? "") ?? fail Unreadable {}
 }

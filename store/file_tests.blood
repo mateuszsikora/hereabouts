@@ -1,0 +1,355 @@
+namespace hereabouts.store
+
+/// What goes wrong on the disk of a test, and how often a file was replaced.
+@derive(Copy)
+struct Faults {
+    create: Option<std.sys.IoKind> = .None,
+    rename: Option<std.sys.IoKind> = .None,
+    sync_dir: Option<std.sys.IoKind> = .None,
+    renames: u64 = 0,
+}
+
+fn fail_with(fault: Option<std.sys.IoKind>) fails { std.sys.IoError } {
+    if fault is .Some(kind) { fail std.sys.io(kind, "") }
+}
+
+/// A file system with these faults. `write_durable` uses the operations with `_os`.
+layer Disk.Faulty(move faults: Shared<Mutex<Faults>>): std.sys.Fs needs { std.sys.Fs } {
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        fail_with(faults.with_mutex { mut f => f.create })?
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        fail_with(faults.with_mutex { mut f => f.rename })?
+        faults.with_mutex { mut f => { f.renames += 1 } }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        fail_with(faults.with_mutex { mut f => f.rename })?
+        std.sys.Fs.rename(from, to)?
+    }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        fail_with(faults.with_mutex { mut f => f.sync_dir })?
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+    ..
+}
+
+const FULL: std.sys.IoKind = std.sys.IoKind.Other { code: std.os.ENOSPC }
+const BUSY: std.sys.IoKind = std.sys.IoKind.Other { code: std.os.EBUSY }
+
+/// A store that knows nothing, for tests of what is built on it. Nothing writes it.
+fn in_memory(unsaved: bool) -> Store {
+    let state = State { id: ID }
+    Store {
+        memory: Shared.new_mutex(Memory { state: state.clone(), unsaved }),
+        file: Shared.new_mutex(File { path: PATH, state, behind: false }),
+    }
+}
+
+/// A `/data`, with this file in it unless it is empty.
+fn prepare(text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/data")?
+    if !text.is_empty() { std.sys.Fs.write(PATH, std.bytes.of_str(text))? }
+}
+
+/// What a start says, and the state after it.
+struct Start { state: Option<State>, says: str }
+
+fn start() -> Start needs { std.sys.Fs, std.sys.Random } {
+    let (store, opened) = open(PATH) catch { e => return Start { state: .None, says: e.text(PATH) } }
+    defer store.release()
+    let says = opened.unreadable ?? ""
+    if opened.unwritten is .Some(e) { says.push("unwritten: ${e.kind.message()}") }
+    assert store.is_unsaved() == opened.unwritten.is_some()
+    Start { state: .Some(store.state()), says }
+}
+
+fn on_disk() -> State needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadState } {
+    decode(std.sys.Fs.read_text(PATH)?)?
+}
+
+test "an ID is 32 digits, and another one every time" {
+    provide { std.sys.Host } {
+        let first = draw_id()?
+        assert hereabouts.exchange.is_id(first)
+        assert draw_id()? != first
+    }
+    provide { std.sys.Random.Fixed } {
+        // Every byte has two digits, also a small one.
+        assert hereabouts.exchange.is_id(draw_id()?)
+    }
+}
+
+test "the first start draws an ID and the second one keeps it" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        prepare("")?
+        let first = start()
+        assert first.says == ""
+        let state = first.state ?? State { id: "" }
+        assert hereabouts.exchange.is_id(state.id)
+        assert state == State { id: state.id.clone() }
+        assert on_disk()? == state
+        assert start().state == .Some(state)
+    }
+}
+
+test "everything in the file is there after a start" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        prepare(EXAMPLE)?
+        let again = start()
+        assert again.says == ""
+        assert again.state == .Some(example())
+        assert std.sys.Fs.read_text(PATH)? == encode(example())
+    }
+}
+
+test "every start writes once, and then only a change does" {
+    let faults = Shared.new_mutex(Faults {})
+    defer faults.release_mutex()
+    provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+        prepare(encode(example()))?
+        let (store, _) = open(PATH)?
+        defer store.release()
+        let writes = 1u64
+        assert faults.with_mutex { mut f => f.renames } == writes
+
+        assert !store.add_manual(B)?
+        assert !store.remove_manual(C)?
+        store.replace_learned(example().learned)?
+        store.replace_id(ID)?
+        assert faults.with_mutex { mut f => f.renames } == writes
+
+        assert store.add_manual(C)?
+        assert on_disk()? == store.state()
+        store.replace_learned([Learned { id: OTHER_ID, url: B }])?
+        assert on_disk()? == store.state()
+        store.replace_id(OTHER_ID)?
+        assert on_disk()? == store.state()
+        assert store.remove_manual(B)?
+        assert on_disk()? == State { id: OTHER_ID, manual: [C], learned: [Learned { id: OTHER_ID, url: B }] }
+        assert faults.with_mutex { mut f => f.renames } == writes + 4
+    }
+}
+
+test "a file that is mounted" {
+    let faults = Shared.new_mutex(Faults { rename: .Some(BUSY) })
+    defer faults.release_mutex()
+    // Also one that has to be renamed first, such as an empty one.
+    for text in [EXAMPLE, " "] {
+        provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+            prepare(text)?
+            let mounted = start()
+            assert mounted.state.is_none()
+            assert mounted.says.contains("is mounted as a single file")
+            assert mounted.says.contains("mount a directory") && mounted.says.contains("-v hereabouts:/data")
+            assert std.sys.Fs.read_text(PATH)? == text
+        }
+    }
+}
+
+test "a file that is mounted into a read-only container" {
+    let faults = Shared.new_mutex(Faults { create: .Some(.Other { code: std.os.EROFS }) })
+    defer faults.release_mutex()
+    let of_root = "21 20 0:42 / / ro,relatime - overlay overlay ro\n"
+    let cases = [
+        ("36 21 254:1 /srv/state.json /data/state.json rw,relatime - ext4 /dev/vda1 rw\n", true),
+        // A volume, a file with this path on the host that is mounted somewhere else, and nothing.
+        ("36 21 254:1 /volumes/hereabouts /data ro,relatime - ext4 /dev/vda1 rw\n", false),
+        ("36 21 254:1 /data/state.json /srv/state.json rw,relatime - ext4 /dev/vda1 rw\n", false),
+        ("", false),
+    ]
+    for (mount, is_refused) in cases {
+        provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+            prepare(EXAMPLE)?
+            std.sys.Fs.make_dir_all("/proc/self")?
+            std.sys.Fs.write(MOUNTS, std.bytes.of_str("$of_root$mount"))?
+            let started = start()
+            assert started.state.is_none() == is_refused
+            assert started.says.contains("is mounted as a single file") == is_refused
+            assert started.says.contains("unwritten: ") != is_refused
+        }
+    }
+}
+
+test "a directory in the place of the file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("state.json")?
+        std.sys.Fs.make_dir_all(path)?
+        assert (try { let (store, _) = open(path)?; store.release() }) == .Err(.Directory)
+    }
+    let text = BadFile.Directory.text(PATH)
+    assert text.contains("Docker creates one when a single file is mounted that does not exist")
+    assert text.contains("-v hereabouts:/data")
+}
+
+test "a file that is not ours is kept under another name" {
+    for text in ["hunter2", EXAMPLE[0..40].clone()] {
+        provide { std.sys.MemFs, std.sys.Random.Live } {
+            prepare(text)?
+            let fresh = start()
+            assert fresh.says == "is not JSON with a version"
+            let state = fresh.state ?? State { id: "" }
+            assert hereabouts.exchange.is_id(state.id) && state.id != ID
+            assert std.sys.Fs.read_text("$PATH.corrupt")? == text
+            assert on_disk()? == state
+            // Only once.
+            let next = start()
+            assert next.says == "" && next.state == .Some(state)
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.Fs.write(PATH, [0xff, 0xfe])?
+        assert start().says == "is not text"
+        assert std.sys.Fs.read("$PATH.corrupt")? == [0xff, 0xfe]
+    }
+}
+
+test "a file that is not ours is never overwritten" {
+    let faults = Shared.new_mutex(Faults { rename: .Some(.Denied) })
+    defer faults.release_mutex()
+    provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+        prepare("hunter2")?
+        let (store, opened) = open(PATH)?
+        defer store.release()
+        assert opened.unreadable.is_some() && opened.unwritten.is_some()
+        assert (try store.add_manual(B)) is .Err(_)
+        assert std.sys.Fs.read_text(PATH)? == "hunter2"
+        // Once it can be renamed, a change does that first.
+        faults.with_mutex { mut f => { f.rename = .None } }
+        assert store.add_manual(C)?
+        assert std.sys.Fs.read_text("$PATH.corrupt")? == "hunter2"
+        assert on_disk()?.manual == [B, C]
+    }
+}
+
+test "a file of a newer version stays as it is" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let newer = "{\"version\":2}"
+        prepare(newer)?
+        let refused = start()
+        assert refused.state.is_none()
+        assert refused.says.contains("has version 2 and belongs to a newer hereabouts")
+        assert std.sys.Fs.read_text(PATH)? == newer
+        assert std.sys.Fs.list("/data")?.len() == 1
+    }
+}
+
+test "a disk that is full is no reason to stop" {
+    let faults = Shared.new_mutex(Faults { create: .Some(FULL) })
+    defer faults.release_mutex()
+    provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+        prepare(EXAMPLE)?
+        let full = start()
+        assert full.says == "unwritten: ${FULL.message()}"
+        assert full.state == .Some(example())
+
+        let (store, _) = open(PATH)?
+        defer store.release()
+        assert store.is_unsaved()
+        assert (try store.add_manual(C)) is .Err(_)
+        // It counts in memory, and the next change that can be written takes it along.
+        assert store.state().manual == [B, C]
+        assert store.is_unsaved()
+        assert on_disk()? == example()
+        faults.with_mutex { mut f => { f.create = .None } }
+        store.replace_learned([])?
+        assert !store.is_unsaved()
+        assert on_disk()? == State { id: ID, manual: [B, C] }
+    }
+}
+
+test "after a failed write only a change or a person tries again" {
+    let faults = Shared.new_mutex(Faults { create: .Some(FULL) })
+    defer faults.release_mutex()
+    provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+        prepare(EXAMPLE)?
+        let (store, _) = open(PATH)?
+        defer store.release()
+        faults.with_mutex { mut f => { f.create = .None } }
+        store.replace_learned(example().learned)?
+        store.replace_id(ID)?
+        assert !store.remove_manual(C)?
+        assert faults.with_mutex { mut f => f.renames } == 0
+        assert store.is_unsaved()
+        // Somebody adds an address again, because the first time failed.
+        assert !store.add_manual(B)?
+        assert faults.with_mutex { mut f => f.renames } == 1
+        assert !store.is_unsaved()
+    }
+}
+
+test "without a directory the program starts too" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let nowhere = start()
+        assert nowhere.says == "unwritten: No such file or directory"
+        assert nowhere.state.is_some()
+    }
+}
+
+test "an interrupted write leaves the old file" {
+    // Before the temporary file is there, and before it gets the name of the old one.
+    for fault in [Faults { create: .Some(FULL) }, Faults { rename: .Some(FULL) }] {
+        let faults = Shared.new_mutex(Faults {})
+        defer faults.release_mutex()
+        provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+            prepare(EXAMPLE)?
+            let (store, _) = open(PATH)?
+            defer store.release()
+            faults.with_mutex { mut f => { f = fault } }
+            assert (try store.add_manual(C)) is .Err(_)
+            assert on_disk()? == example()
+            faults.with_mutex { mut f => { f = Faults {} } }
+            let next = start()
+            assert next.says == "" && next.state == .Some(example())
+            // Nothing is left behind.
+            assert std.sys.Fs.list("/data")?.len() == 1
+        }
+    }
+}
+
+test "an address whose removal could not be written can be removed again" {
+    let faults = Shared.new_mutex(Faults {})
+    defer faults.release_mutex()
+    provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+        prepare(EXAMPLE)?
+        let (store, _) = open(PATH)?
+        defer store.release()
+        faults.with_mutex { mut f => { f.create = .Some(FULL) } }
+        assert (try store.remove_manual(B)) is .Err(_)
+        assert store.state().manual.is_empty()
+        assert on_disk()?.manual == [B]
+        faults.with_mutex { mut f => { f.create = .None } }
+        assert store.remove_manual(B)?
+        assert on_disk()?.manual.is_empty()
+        assert !store.remove_manual(B)?
+
+        // One that never got into the file has nothing to come back from.
+        faults.with_mutex { mut f => { f.create = .Some(FULL) } }
+        assert (try store.add_manual(C)) is .Err(_)
+        assert (try store.remove_manual(C)) is .Err(_)
+        assert !store.remove_manual(C)?
+        assert start().state == .Some(State { manual: [], ..example() })
+    }
+}
+
+test "after a rename that may not last the file is written again" {
+    let faults = Shared.new_mutex(Faults {})
+    defer faults.release_mutex()
+    provide { std.sys.MemFs, Disk.Faulty(faults.share()), std.sys.Random.Live } {
+        prepare(EXAMPLE)?
+        let (store, _) = open(PATH)?
+        defer store.release()
+        faults.with_mutex { mut f => { f.sync_dir = .Some(FULL) } }
+        assert (try store.add_manual(C)) is .Err(_)
+        assert store.is_unsaved()
+        faults.with_mutex { mut f => { f.sync_dir = .None } }
+        // Back to what the file had before, but nobody knows whether it still has that.
+        assert store.remove_manual(C)?
+        assert !store.is_unsaved()
+        assert on_disk()? == example()
+    }
+}

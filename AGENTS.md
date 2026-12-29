@@ -37,6 +37,7 @@ When two issues contradict each other, or a rule turns out to be wrong or imposs
 | `python3 scripts/check-refs.py` | after every change; it reads only files that Git tracks, so `git add` new ones first |
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
 | the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |
+| `image/state-test.sh <image>` | after a change in `store/`, `control/` or the start of the program; it needs Docker and a new image |
 | `scripts/check-private.sh` | before a commit: files of the working tree |
 | `scripts/check-private.sh --stdin` | before a title, a description or a comment goes to GitHub |
 

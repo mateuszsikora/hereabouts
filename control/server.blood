@@ -1,0 +1,41 @@
+/// What the running program answers on its Unix socket (spec §8.7). A subcommand is another process
+/// and cannot see the memory of this one, so it asks here.
+namespace hereabouts.control
+
+/// In the container and not in the volume: network file systems often do not support sockets.
+const SOCKET: str = "/run/hereabouts.sock"
+
+const FORGET: str = "/forget"
+const FORGET_ROUTE: u32 = 0
+
+/// The routes of the socket. It has a poll loop of its own, so a handler that waits for the disk
+/// delays only other subcommands.
+layer Routes.Control(store: view hereabouts.store.Store, peers: view Vec<str>): http.App needs { std.sys.Fs, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, FORGET, FORGET_ROUTE)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let typed = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        let reply = forget(store, peers, typed)
+        http.Response.text(reply.code, reply.text)
+    }
+}
+
+/// Answers subcommands until it is cancelled.
+fn serve(socket: str, store: view hereabouts.store.Store, peers: view Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, http.RouteConflict }
+{
+    // It is still there after `docker restart` and after a crash.
+    if std.sys.Fs.exists(socket)? { std.sys.Fs.remove(socket)? }
+    let (server, handle) = http.BoundServer.bind_unix(socket, http.ServerConfig {})?
+    defer handle.release()
+    provide {
+        Routes.Control(store, peers), http.Exchange.FromApp,
+        http.WorkerLane.None, http.SseHub.None, http.Ticker.None, http.PipeLane.None,
+    } {
+        server.run_unix()?
+    }
+}

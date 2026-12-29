@@ -99,3 +99,7 @@ jobs:
       - name: start and stop without emulation
         if: ${{ !cancelled() && matrix.arch == 'amd64' }}
         run: image/smoke-test.sh hereabouts:amd64
+
+      - name: the file on disk and forget
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        run: image/state-test.sh hereabouts:amd64

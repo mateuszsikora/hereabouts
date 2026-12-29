@@ -1,0 +1,178 @@
+/// The state in memory and in its file (spec §8.5, §8.6).
+///
+/// The two have a lock each. Writing can take seconds on an SD card, and whoever only wants to know
+/// the state, such as the page, must not wait for that.
+namespace hereabouts.store
+
+const PATH: str = "/data/state.json"
+
+/// Whoever holds both locks took the one of the file first. It has to be released.
+struct Store {
+    priv memory: Shared<Mutex<Memory>>,
+    priv file: Shared<Mutex<File>>,
+}
+
+priv struct Memory {
+    state: State,
+    /// The last write failed.
+    unsaved: bool = false,
+}
+
+priv struct File {
+    path: str,
+    /// What the file had when it was last read or written.
+    state: State,
+    /// It has to be written even when nothing changed: at start, and after a write that failed.
+    behind: bool = true,
+    /// Something that we cannot read is there. It is kept, under another name.
+    foreign: bool = false,
+}
+
+/// Why the program cannot start with this file.
+@derive(Copy, Eq, Show)
+enum BadFile { Mounted, Directory, Newer { version: u64 }, NoRandomBytes }
+
+fn BadFile.text(e: BadFile, path: str) -> str {
+    let mount = "mount a directory or a volume instead, for example with -v hereabouts:/data"
+    match e {
+        .Mounted => "$path is mounted as a single file, which cannot be replaced safely: $mount",
+        .Directory => "$path is a directory. Docker creates one when a single file is mounted that does not exist on the host: remove it there, and $mount",
+        .Newer { version } => "$path has version $version and belongs to a newer hereabouts, this one knows version $VERSION: use the newer one again",
+        .NoRandomBytes => "the system gives no random bytes for an ID",
+    }
+}
+
+struct Opened {
+    /// What was wrong with the old file.
+    unreadable: Option<str> = .None,
+    /// That file has another name now.
+    set_aside: bool = false,
+    /// Why the file could not be written. The program goes on.
+    unwritten: Option<std.sys.IoError> = .None,
+}
+
+/// Reads the file and writes it once, whatever it had: only a complete write shows whether the
+/// next one will work.
+fn open(path: str) -> (Store, Opened) from {} needs { std.sys.Fs, std.sys.Random } fails { BadFile } {
+    let opened = Opened {}
+    let state = read(path) catch {
+        BadState.Newer { version } => fail BadFile.Newer { version },
+        BadState.Unreadable { problem } => { opened.unreadable = .Some(problem); .None },
+        std.sys.IoError { kind, .. } => match kind {
+            .NotFound => .None,
+            .IsDir => fail BadFile.Directory,
+            _ => { opened.unreadable = .Some("cannot be read: ${kind.message()}"); .None },
+        },
+    }
+    let known = state ?? State { id: draw_id() ?? fail BadFile.NoRandomBytes }
+    let store = Store {
+        memory: Shared.new_mutex(Memory { state: known.clone() }),
+        file: Shared.new_mutex(File { path: path.clone(), state: known, foreign: opened.unreadable.is_some() }),
+    }
+    errdefer store.release()
+    try { store.save()? } catch { e => {
+        // The rename over a mount point says that it is busy. But in a read-only container it never
+        // comes that far.
+        if e.kind == (std.sys.IoKind.Other { code: std.os.EBUSY }) || is_mounted(path) { fail BadFile.Mounted }
+        opened.unwritten = .Some(e)
+    } }
+    opened.set_aside = opened.unreadable.is_some() && !store.file.with_mutex { mut file => file.foreign }
+    (store, opened)
+}
+
+/// A new ID: 128 random bits (spec §8.4).
+fn draw_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let digits = std.bytes.Bytes.new()
+    for byte in std.sys.Random.bytes(16)? { digits.push_hex(byte.to_u64(), 2, .Lower) }
+    digits.to_str() ?? ""
+}
+
+priv fn read(path: str) -> Option<State> needs { std.sys.Fs } fails { std.sys.IoError, BadState } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail unreadable("is not text"),
+        _ => ?,
+    }
+    .Some(decode(text)?)
+}
+
+/// The mounts that this process sees, one per line. Only Linux has it.
+const MOUNTS: str = "/proc/self/mountinfo"
+
+/// Whether something is mounted exactly here. False when nobody knows.
+priv fn is_mounted(path: str) -> bool needs { std.sys.Fs } {
+    let mounts = std.sys.Fs.read_text(MOUNTS) ?? return false
+    // The fifth field is the place, and spaces in a field are escaped.
+    mounts.lines().any { line => (line.split(" ").get(4) ?? "") == path }
+}
+
+fn Store.release(move s: Store) {
+    let Store { memory, file } = move s
+    memory.release_mutex()
+    file.release_mutex()
+}
+
+/// A copy of what is known now.
+fn Store.state(s: Store) -> State { s.memory.with_mutex { mut now => now.state.clone() } }
+
+/// Whether the last write failed, so that a restart loses something.
+fn Store.is_unsaved(s: Store) -> bool { s.memory.with_mutex { mut now => now.unsaved } }
+
+/// Writes the file when it is not up to date. This and everything below waits for the disk, so it
+/// does not belong on the poll loop that answers the page (PLAN §4.1).
+priv fn Store.save(s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let written = s.file.with_mutex { mut file => {
+        // Under the lock of the file, so that the newest state is always the last one written.
+        let state = s.state()
+        if !file.behind && file.state == state { return Result.Ok(()) }
+        file.behind = true
+        let written = try file.write(state)
+        s.memory.with_mutex { mut now => { now.unsaved = written.is_err() } }
+        written
+    } }
+    written?
+}
+
+priv fn File.write(mut f: File, state: State) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if f.foreign {
+        std.sys.Fs.rename(f.path, "${f.path}.corrupt")?
+        f.foreign = false
+    }
+    std.sys.Fs.write_durable(f.path, std.bytes.of_str(encode(state)), .Stable)?
+    f.state = state.clone()
+    f.behind = false
+}
+
+/// Adds a manual address. False when it was there already. After a failure it is in memory but not
+/// in the file, and a second call tries the file again.
+fn Store.add_manual(s: Store, url: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let added = s.memory.with_mutex { mut now => now.state.add_manual(url) }
+    s.save()?
+    added
+}
+
+/// Removes a manual address. False when there was none. After a failure it is gone from memory but
+/// not from the file, and a second call tries the file again. An address that never got into the file
+/// is really gone after the first call.
+fn Store.remove_manual(s: Store, url: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from_memory = s.memory.with_mutex { mut now => now.state.remove_manual(url) }
+    let from_file = s.file.with_mutex { mut file => file.state.manual.contains(url) }
+    if !from_memory && !from_file { return false }
+    s.save()?
+    true
+}
+
+/// Replaces all learned addresses. The same ones again are not a change, so they do not try a write
+/// that failed again either: this is called often, and a full SD card must not wear out (spec §8.5).
+fn Store.replace_learned(s: Store, learned: Vec<Learned>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.memory.with_mutex({ mut now => now.state.replace_learned(learned.clone()) }) { s.save()? }
+}
+
+/// Another ID, because ours turned out to be taken (spec §3.4).
+fn Store.replace_id(s: Store, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let changed = s.memory.with_mutex { mut now => {
+        let changed = now.state.id != id
+        now.state.id = id.clone()
+        changed
+    } }
+    if changed { s.save()? }
+}

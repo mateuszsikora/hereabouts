@@ -1,0 +1,42 @@
+/// One HTTP request over a Unix socket, which `http.Client` cannot use (PLAN §4.1). Docker and our
+/// own control socket are asked this way.
+namespace hereabouts.unix
+
+struct Request { method: str = "GET", path: str, body: str = "" }
+
+struct Answer { code: u64, body: str }
+
+/// Why an answer cannot be used.
+@derive(Copy, Eq, Show)
+enum BadAnswer { TooLarge, Unreadable }
+
+/// Asks over HTTP/1.0: the body is never chunked, and it ends when the other side closes. `max` is
+/// for the whole answer, in bytes. There is no limit on time here: the caller sets one.
+fn ask(socket: str, request: Request, max: u64) -> Answer
+    needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, BadAnswer }
+{
+    let fd = std.sys.Unix.connect(socket)?
+    defer std.sys.Net.close(move fd) ?? ()
+    let length = if request.body.is_empty() { "" } else { "Content-Length: ${request.body.len()}\r\n" }
+    let head = "${request.method} ${request.path} HTTP/1.0\r\nHost: localhost\r\n$length\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str("$head${request.body}"))?
+    let received = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut received, READ_BYTES)? > 0 {
+        if received.len() > max { fail BadAnswer.TooLarge }
+    }
+    parse_answer(received)?
+}
+
+const READ_BYTES: u64 = 64 * 1024
+
+priv fn parse_answer(received: std.bytes.Bytes) -> Answer fails { BadAnswer } {
+    let text = received.to_str() ?? fail BadAnswer.Unreadable
+    let parts = text.split_once("\r\n\r\n") ?? fail BadAnswer.Unreadable
+    Answer { code: parse_status(parts.before)?, body: parts.after.clone() }
+}
+
+/// The code in an answer that begins like this.
+fn parse_status(head: str) -> u64 fails { BadAnswer } {
+    if !head.starts_with("HTTP/1.") { fail BadAnswer.Unreadable }
+    std.num.parse_u64(head.split(" ").get(1) ?? "") ?? fail BadAnswer.Unreadable
+}
