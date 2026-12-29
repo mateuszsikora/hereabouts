@@ -1,0 +1,152 @@
+namespace hereabouts.exchange
+
+fn answered(status: u16, body: str) -> Result<http.ClientResponse, http.ClientError> {
+    .Ok(http.ClientResponse { status, body: std.bytes.of_str(body) })
+}
+
+fn redirected(status: u16, target: str) -> Result<http.ClientResponse, http.ClientError> fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.append("Location", target)?
+    .Ok(http.ClientResponse { status, headers })
+}
+
+fn failed(move kind: http.RequestError) -> Result<http.ClientResponse, http.ClientError> {
+    .Err(.Request { method: .Post, url: "", kind })
+}
+
+test "the outcome of every answer and of every failure" {
+    let ours = write_message(Message { from: id_of("b"), servers: [raw_of("b", 1)] })
+    let cases: Vec<(Result<http.ClientResponse, http.ClientError>, Outcome)> = [
+        (answered(200, ours), .Ok { from: id_of("b") }),
+        (answered(200, json("{'protocol':2}")), .IncompatibleVersion),
+        (answered(409, ""), .IncompatibleVersion),
+        (answered(200, "<html>Log in</html>"), .NotADashboard),
+        (answered(200, ""), .NotADashboard),
+        (answered(200, "{}"), .NotADashboard),
+        (answered(204, ""), .NotADashboard),
+        (answered(500, ours), .NotADashboard),
+        (answered(404, ""), .NotADashboard), (answered(415, ""), .NotADashboard),
+        (answered(503, "<html>503 Service Temporarily Unavailable</html>"), .NotADashboard),
+        (redirected(301, "https://dash.example.lan/api/v1/exchange")?, .RedirectsToHttps),
+        (redirected(308, "HTTPS://dash.example.lan/")?, .RedirectsToHttps),
+        (redirected(302, "http://login.example.lan/")?, .NotADashboard),
+        (redirected(302, "/login")?, .NotADashboard),
+        (answered(304, ""), .NotADashboard),
+        (.Err(.Response { method: .Post, url: "", status: 0, headers: http.ClientHeaders.new(), body: [], kind: .BodyTooLarge { seen: 2, max: 1 } }), .NotADashboard),
+        (failed(.Dns { host: "x", detail: "y" }), .Unreachable { reason: "the name does not resolve" }),
+        (failed(.Connect { detail: "x" }), .Unreachable { reason: "no connection" }),
+        (failed(.Timeout { phase: .Total }), .Unreachable { reason: "no answer within 5 seconds" }),
+        (failed(.Transport { detail: "x" }), .Unreachable { reason: "the connection broke" }),
+        (failed(.BodyRead { detail: "x" }), .Unreachable { reason: "the connection broke" }),
+    ]
+    for (result, expected) in cases { assert judge(result).0 == expected }
+}
+
+/// Answers every connection with these bytes, one every `byte_ms` or all at once, and says how often
+/// somebody asked. It never closes a connection itself.
+fn fake(listener: std.os.Fd, reply: str, byte_ms: i64, asked: view Shared<Mutex<u64>>)
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled }
+{
+    while !std.tasks.scope_cancelled() {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close(move fd) ?? ()
+        asked.with_mutex { mut n => { n += 1 } }
+        let request = std.bytes.Bytes.new()
+        while !(request.to_str() ?? "").ends_with("]}") {
+            if std.sys.Net.recv_upto(fd, mut request, 65536)? == 0 { break }
+        }
+        let bytes = std.bytes.of_str(reply)
+        if byte_ms == 0 {
+            std.sys.Net.send(fd, bytes)?
+        } else {
+            for byte in bytes {
+                if (try std.sys.Net.send(fd, [byte])) is .Err(_) { break }
+                std.tasks.sleep(std.time.millis(byte_ms))?
+            }
+        }
+        // Until the client is gone.
+        while (std.sys.Net.recv_upto(fd, mut request, 4096) ?? 0) > 0 {}
+    }
+}
+
+fn listen_locally() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let any_port = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: http.LOOPBACK }, port: 0 }
+    std.sys.Net.listen(any_port, std.sys.ListenOptions {})?
+}
+
+/// A port on which nobody listens any more.
+fn unused_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = listen_locally()?
+    defer std.sys.Net.close(move listener) ?? ()
+    std.sys.Net.local_port(listener)?
+}
+
+const CLIENT: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+/// What sending to a fake brings, how long it took in milliseconds, and how often the fake was asked.
+struct Tested { outcome: Outcome, took_ms: u64, asked: u64 }
+
+fn send_to_fake(reply: str, byte_ms: i64) -> Tested
+    needs { std.sys.Net, http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let listener = listen_locally()?
+    defer std.sys.Net.close(move listener) ?? ()
+    let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let asked = Shared.new_mutex(0u64)
+    defer asked.release_mutex()
+    let network = Shared.new_mutex(network_of("a"))
+    defer network.release_mutex()
+    scope {
+        let server = fork { fake(listener, reply, byte_ms, asked) ?? () }
+        defer server.cancel()
+        let timer = std.time.Timer.start()
+        let sent = send(network, url, .None)
+        let took_ms = timer.elapsed_ms()
+        let kept = network.with_mutex { mut n => n.last_try(url) }
+        assert kept.is_some() && (kept ?? Tried { outcome: .NotADashboard, at: 0, answered: .None }).outcome == sent.outcome
+        Tested { outcome: sent.outcome.clone(), took_ms, asked: asked.with_mutex { mut n => n } }
+    }
+}
+
+test "a fake that redirects is asked once, and one with a page is not a dashboard" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(CLIENT) } {
+        let moved = send_to_fake("HTTP/1.1 301 Moved Permanently\r\nLocation: https://127.0.0.1/api/v1/exchange\r\nContent-Length: 0\r\n\r\n", 0)?
+        assert moved.outcome == .RedirectsToHttps && moved.asked == 1
+        let login = send_to_fake("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 19\r\n\r\n<html>Log in</html>", 0)?
+        assert login.outcome == .NotADashboard && login.asked == 1
+        assert send_to_fake("SSH-2.0-OpenSSH_9.9\r\n\r\n", 0)?.outcome == .NotADashboard
+    }
+}
+
+@timeout(ms: 20000)
+test "a peer that hangs or sends one byte per second is cut off after 5 seconds" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(CLIENT) } {
+        // Side by side, so that the test waits only once.
+        scope {
+            let silent = fork { send_to_fake("", 0)? }
+            let half = fork { send_to_fake("HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\nx", 0)? }
+            let slow_head = fork { send_to_fake("HTTP/1.1 200 OK\r\n", 1000)? }
+            let slow_body = fork { send_to_fake("HTTP/1.1 200 OK\r\n\r\n".concat(" ".repeat(20)), 200)? }
+            let results = (silent.join(), half.join(), slow_head.join(), slow_body.join())
+            assert was_cut_off(results.0?) && was_cut_off(results.1?) && was_cut_off(results.2?) && was_cut_off(results.3?)
+        }
+    }
+}
+
+fn was_cut_off(tested: Tested) -> bool {
+    tested.outcome == (Outcome.Unreachable { reason: "no answer within 5 seconds" })
+        && tested.took_ms >= 4900 && tested.took_ms < 7000
+}
+
+test "nobody there, and a name that does not exist" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Dns.Memory, http.DnsLookup, http.ClientFetch(CLIENT) } {
+        let port = unused_port()?
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        assert send(network, "http://127.0.0.1:$port", .None).outcome == .Unreachable { reason: "no connection" }
+        assert send(network, "http://dash.example.lan", .None).outcome == .Unreachable { reason: "the name does not resolve" }
+        // Compose makes names like this one, and browsers open them.
+        std.sys.DnsTable.set("my_dash", ["127.0.0.1"])
+        assert send(network, "http://my_dash:$port", .None).outcome == .Unreachable { reason: "no connection" }
+    } }
+}

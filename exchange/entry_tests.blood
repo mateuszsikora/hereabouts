@@ -160,9 +160,9 @@ test "an entry above 64 KiB is dropped, the rest is used" {
     let all = decode_all([entry_of(65 * 1024), "5", with_fields(""), json("{'id':'$ID_A','time':5}")])
     assert [e.raw.clone() for e in all.entries] == [with_fields("")]
     assert all.dropped == [
-        Dropped { id: .Some(ID_A.clone()), reason: .TooLarge },
-        Dropped { id: .None, reason: .Unreadable },
-        Dropped { id: .Some(ID_A.clone()), reason: .Url },
+        Dropped { id: .Some(ID_A.clone()), reason: .TooLarge, bytes: 65 * 1024 },
+        Dropped { id: .None, reason: .Unreadable, bytes: 1 },
+        Dropped { id: .Some(ID_A.clone()), reason: .Url, bytes: json("{'id':'$ID_A','time':5}").len() },
     ]
 }
 
@@ -182,4 +182,34 @@ test "our own entry reads back as it was written" {
         let read = decode(one.raw)?
         assert read.content == one.content && read.id == one.id && read.time == one.time
     }
+}
+
+/// Services whose names are in order.
+fn many(count: u64) -> Vec<hereabouts.docker.Service> {
+    [hereabouts.docker.Service {
+        name: "service-${1000 + i}", urls: ["http://service-${1000 + i}.example.lan"], state: "running",
+    } for i in 0..count]
+}
+
+test "our own entry with too many services loses those at the end of the alphabet" {
+    let url = "http://dash.example.lan"
+    let all = many(1000)
+    let own = own_that_fits("server-a", url, all)
+    assert own.truncated
+    assert own.services == all.slice(0, own.services.len())
+    assert own.services.len() > 500
+    // Also with the largest time that can be, it fits, and one more service would not.
+    let size = write(ID_A, MAX_TIME, url, own).raw.len()
+    assert size <= MAX_ENTRY_BYTES
+    assert size + std.json.encode(all[0]).len() + 1 > MAX_ENTRY_BYTES
+    assert decode(write(ID_A, 5, url, own).raw)?.content.truncated
+}
+
+test "our own entry that fits stays whole" {
+    let url = "http://dash.example.lan"
+    assert own_that_fits("server-a", url, []) == Own { name: "server-a", services: [] }
+    assert own_that_fits("server-a", url, many(500)) == Own { name: "server-a", services: many(500) }
+    // The limit is in bytes. One service that is too large alone leaves nothing.
+    let huge = hereabouts.docker.Service { name: "é".repeat(33 * 1024), urls: [], state: "running" }
+    assert own_that_fits("server-a", url, [huge]) == Own { name: "server-a", services: [], truncated: true }
 }

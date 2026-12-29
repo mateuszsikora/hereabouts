@@ -1,5 +1,6 @@
 namespace hereabouts.control
 
+const OWN: str = "http://dashboard.server-a.example.lan"
 const MANUAL: str = "http://dashboard.server-b.example.lan"
 const LEARNED: str = "http://dashboard.server-c.example.lan"
 const PEER: str = "http://dashboard.server-d.example.lan"
@@ -30,9 +31,11 @@ fn while_running(dir: std.r#test.TempDir, peers: Vec<str>, body: |str, view here
     let socket = dir.join("control.sock")?
     let (store, _) = hereabouts.store.open(dir.join("state.json")?)?
     defer store.release()
+    let network = Shared.new_mutex(hereabouts.exchange.Network.new(store.state().id, OWN, std.sys.Clock.now()))
+    defer network.release_mutex()
     provide { std.sys.Stdio.Capture } {
         scope {
-            let serving = fork { serve(socket, store, peers) ?? () }
+            let serving = fork { serve(socket, "0.1.0", store, network, peers) ?? () }
             defer serving.cancel()
             // The file of an earlier program may be there, so only an answer says that this one listens.
             for _ in 0..500 {
@@ -164,4 +167,114 @@ test "the socket has only its own routes" {
             assert hereabouts.unix.ask(socket, .{ path: FORGET }, 4096)?.code == 405
         }?
     }
+}
+
+fn run_debug(socket: str) -> Ran
+    needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.Malformed }
+{
+    provide { std.sys.Stdio.Capture } {
+        let code = ask_for_debug(socket, 5000)
+        Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "debug asks the running program" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "hereabouts-")?
+        defer dir.close_quiet()
+        prepare(dir)?
+        assert run_debug(dir.join("control.sock")?)? == Ran { code: 1, out: "", err: NOT_RUNNING }
+        let _ = while_running(dir, [PEER]) { socket, _ =>
+            let ran = run_debug(socket)?
+            assert ran.code == 0 && ran.err == ""
+            assert ran.out.starts_with("hereabouts 0.1.0\nID       7f3c0a5e9b1d4c628f70a1b2c3d4e5f6\naddress  $OWN\nstarted  20")
+            assert ran.out.contains("Docker has not answered yet")
+            assert ran.out.contains("  $PEER\n    from PEERS\n    not tried yet\n")
+        }?
+    }
+}
+
+const SECOND: u64 = 1_000_000_000
+
+fn entry(digit: str, url: str, time: u64, rest: str) -> str {
+    "{\"id\":\"${digit.repeat(32)}\",\"time\":$time,\"url\":\"$url\"$rest}"
+}
+
+fn arriving(now: u64) -> hereabouts.exchange.Arrival {
+    hereabouts.exchange.Arrival { spare_id: "f".repeat(32), wall_ms: 5, now }
+}
+
+test "what debug says" {
+    let network = hereabouts.exchange.Network.new("a".repeat(32), OWN, 100 * SECOND)
+    network.publish(hereabouts.exchange.Own { name: "server-a", services: [] }, 5, 100 * SECOND)
+    let raws: Vec<str> = [
+        entry("b", MANUAL, 1, ",\"name\":\"server-b\",\"truncated\":true"),
+        // This one is hidden, because the next one at the same address rises later.
+        entry("c", LEARNED, 1, ""),
+        entry("e", PEER, 1, ",\"name\":\"bad\\u001b[2J\\nname\""),
+        entry("9", PEER, 1, ",\"x\":\"${"x".repeat(100_000)}\""),
+    ]
+    let _ = network.receive(hereabouts.exchange.decode_all(raws), arriving(100 * SECOND))
+    let _ = network.receive(hereabouts.exchange.decode_all([entry("d", LEARNED, 1, "")]), arriving(160 * SECOND))
+    network.keep_outcome(MANUAL, .Ok { from: "b".repeat(32) }, 190 * SECOND)
+    network.keep_outcome(MANUAL, .Unreachable { reason: "no connection" }, 200 * SECOND)
+    let state = hereabouts.store.State { id: "a".repeat(32), manual: [MANUAL], learned: [hereabouts.store.Learned { id: "c".repeat(32), url: LEARNED }] }
+    let text = report(Situation {
+        version: "0.1.0", network, state, peers: [PEER, OWN, PEER], now: 220 * SECOND,
+        wall: std.time.Timestamp { ns: 1_798_459_200_000_000_000 },
+    })
+    let lines = [
+        "hereabouts 0.1.0",
+        "ID       ${"a".repeat(32)}",
+        "address  $OWN",
+        "started  2026-12-28 11:58:00 UTC, 2 min ago",
+        "",
+        "known entries: 5",
+        "",
+        "  server-a",
+        "    ID ${"a".repeat(32)}",
+        "    $OWN",
+        "    available, this server, 128 bytes",
+        "",
+        "  server-b",
+        "    ID ${"b".repeat(32)}",
+        "    $MANUAL",
+        "    available, last rise 2 min ago, ${raws[0].len()} bytes, truncated",
+        "",
+        "  dashboard.server-c.example.lan",
+        "    ID ${"c".repeat(32)}",
+        "    $LEARNED",
+        "    available, last rise 2 min ago, ${raws[1].len()} bytes, hidden: another ID has the same address",
+        "",
+        "  dashboard.server-c.example.lan",
+        "    ID ${"d".repeat(32)}",
+        "    $LEARNED",
+        "    available, last rise 1 min ago, ${raws[1].len()} bytes",
+        "",
+        "  bad?[2J?name",
+        "    ID ${"e".repeat(32)}",
+        "    $PEER",
+        "    available, last rise 2 min ago, ${raws[2].len()} bytes",
+        "",
+        "servers with only dropped entries",
+        "  ${"9".repeat(32)}: dropped because of their size: 1, the last one 2 min ago with ${raws[3].len()} bytes",
+        "",
+        "addresses to send to: 3",
+        "",
+        "  $PEER",
+        "    from PEERS, learned",
+        "    not tried yet",
+        "",
+        "  $MANUAL",
+        "    from manual, learned",
+        "    unreachable: no connection, 20 s ago",
+        "    last answer from ${"b".repeat(32)}",
+        "",
+        "  $LEARNED",
+        "    from learned",
+        "    not tried yet",
+    ]
+    let got = text.lines()
+    for i in 0..std.num.min(got.len(), lines.len()) { assert got[i] == lines[i] }
+    assert got.len() == lines.len()
 }

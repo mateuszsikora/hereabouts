@@ -11,8 +11,9 @@ const DRAIN_MS: u64 = 5000
 
 const DOCKER_SOCKET: str = "/var/run/docker.sock"
 
-/// How often to look whether a change has lasted long enough for other servers (spec §2.8).
-const SETTLE_EVERY_MS: i64 = 1000
+/// How often to look whether a change has lasted long enough for other servers (spec §2.8), and
+/// whether this server got a new ID (spec §3.4).
+const LOOK_EVERY_MS: i64 = 1000
 
 /// How long `healthcheck` waits, from connecting to the last byte (spec §8.8).
 const HEALTHCHECK_MS: u64 = 3000
@@ -23,10 +24,19 @@ const SERVERS: u32 = 2
 const SETTINGS_SAVED: u32 = 3
 const SETTINGS_SCRIPT: u32 = 4
 const DESIGN_FILE: u32 = 5
+const EXCHANGE: u32 = 6
+
+/// Limits for every request (spec §4.4). A message is the largest one that anybody may send here.
+/// `idle_ms` is for a whole request, and bytes that arrive do not extend it.
+const LIMITS: http.Config = http.Config { max_body: exchange.MAX_MESSAGE_BYTES, idle_ms: exchange.REQUEST_MS }
 
 /// Routes answered from memory. They run on the poll loop, so a handler here must never wait:
 /// a route that waits gets `http.BodyPlan.Worker` and an `http.WorkerHandler` (PLAN §4.1).
-layer Routes.Memory(own: view Shared<Mutex<web.Own>>, kept: view store.Store): http.App {
+layer Routes.Memory(
+    own: view Shared<Mutex<web.Own>>,
+    kept: view store.Store,
+    network: view Shared<Mutex<exchange.Network>>,
+): http.App needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", HEALTHZ)?
         b.add(.Get, "/", PAGE)?
@@ -34,6 +44,7 @@ layer Routes.Memory(own: view Shared<Mutex<web.Own>>, kept: view store.Store): h
         b.add(.Get, "/settings", SETTINGS_SAVED)?
         b.add(.Get, "/settings.js", SETTINGS_SCRIPT)?
         b.add(.Get, "/designs/{design}/{file}", DESIGN_FILE)?
+        b.add(.Post, exchange.PATH, EXCHANGE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -44,6 +55,7 @@ layer Routes.Memory(own: view Shared<Mutex<web.Own>>, kept: view store.Store): h
             SETTINGS_SAVED => web.settings_response(web.choice_sent(req)),
             SETTINGS_SCRIPT => web.script_response(web.SETTINGS),
             DESIGN_FILE => design_file(req.param(0) ?? "", req.param(1) ?? ""),
+            EXCHANGE => exchange.answer_message(network, req.header("Content-Type"), req.body_bytes()),
             _ => http.Response.text(200, "ok"),
         }
     }
@@ -215,15 +227,53 @@ fn docker_is_away(own: view Shared<Mutex<web.Own>>, mut logged: Logged, error: d
     logged.away = true
 }
 
-/// Moves changes that last to the settled list, until it is cancelled (spec §2.8). It goes on while
-/// Docker is away: a change from before that is as old as any other.
-fn settle_lists(own: view Shared<Mutex<web.Own>>, every_ms: i64)
+/// Moves changes that last to the settled list and publishes that one, until it is cancelled
+/// (spec §2.8). It goes on while Docker is away: a change from before that is as old as any other.
+fn settle_lists(own: view Shared<Mutex<web.Own>>, network: view Shared<Mutex<exchange.Network>>, every_ms: i64)
     needs { std.sys.Clock, std.tasks.Tasks } fails { std.tasks.Cancelled }
 {
     while true {
         std.tasks.sleep(std.time.millis(every_ms))?
         let now = std.sys.Clock.now()
-        own.with_mutex { mut own => { own.lists.tick(now) } }
+        let known = own.with_mutex { mut own => {
+            own.lists.tick(now)
+            own.clone()
+        } }
+        publish(known, own, network)
+    }
+}
+
+/// Puts the settled list into our own entry. While nobody knows the services, or Docker is still to be
+/// asked for the name, there is no entry (spec §4.1). Only one task may call this, or an older list could replace a newer one.
+fn publish(known: web.Own, own: view Shared<Mutex<web.Own>>, network: view Shared<Mutex<exchange.Network>>)
+    needs { std.sys.Clock }
+{
+    if known.name_pending { return }
+    let .Some(services) = known.lists.settled else { return }
+    let entry = exchange.own_that_fits(known.name, known.url, services)
+    let left_out = services.len() - entry.services.len()
+    if left_out != known.left_out { own.with_mutex { mut own => { own.left_out = left_out } } }
+    let wall_ms = exchange.wall_ms()
+    let now = std.sys.Clock.now()
+    network.with_mutex { mut n => { n.publish(entry, wall_ms, now) } }
+}
+
+/// Stores a new ID, which the network gave us because another server has the old one (spec §3.4).
+/// Whoever merged the message may not wait for the disk (PLAN §4.3), so a task looks for it.
+fn keep_new_id(kept: view store.Store, network: view Shared<Mutex<exchange.Network>>, every_ms: i64)
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.tasks.Cancelled }
+{
+    while true {
+        std.tasks.sleep(std.time.millis(every_ms))?
+        let old = kept.state().id
+        let new = network.with_mutex { mut n => n.registry.own_id.clone() }
+        if new == old { continue }
+        log("error: another server has the ID of this one, $old, for example because its disk is a copy. This server has the ID $new from now on")
+        try { kept.replace_id(new)? } catch {
+            std.sys.IoError { kind, .. } => {
+                log("cannot write the new ID: ${kind.message()}. Solve that and restart the container")
+            },
+        }
     }
 }
 
@@ -237,10 +287,15 @@ fn read_name(socket: str, limits: docker.Limits, own: view Shared<Mutex<web.Own>
             // Some proxies in front of the socket refuse `/info` for good.
             if !logged.no_name { log("cannot read the name of this machine from Docker, set SERVER_NAME: ${e.text()}") }
             logged.no_name = true
+            // The one that stands in has to do, also for other servers.
+            own.with_mutex { mut now => { now.name_pending = false } }
             return false
         },
     }
-    own.with_mutex { mut now => { now.name = name.clone() } }
+    own.with_mutex { mut now => {
+        now.name = name.clone()
+        now.name_pending = false
+    } }
     true
 }
 
@@ -272,7 +327,10 @@ fn read_config() -> Option<config.Config> needs { std.sys.Env, std.sys.Stdio } {
 /// What is known before the first reading: without a `SERVER_NAME`, the host of our address stands in
 /// for the name (spec §8.1).
 fn own_at_start(settings: config.Config) -> web.Own {
-    web.Own { name: settings.name.clone() ?? address.host(settings.url), url: settings.url.clone() }
+    web.Own {
+        name: settings.name.clone() ?? address.host(settings.url), url: settings.url.clone(),
+        name_pending: settings.name.is_none(),
+    }
 }
 
 /// Our ID and the addresses that we know, from the file, or `.None` after logging why the program
@@ -292,12 +350,17 @@ fn open_store(path: str) -> Option<store.Store> from {} needs { std.sys.Fs, std.
 }
 
 /// Answers the subcommands until it is cancelled. The program goes on without them (spec §8.7).
-fn answer_subcommands(socket: str, kept: view store.Store, peers: Vec<str>)
+fn answer_subcommands(
+    socket: str,
+    kept: view store.Store,
+    network: view Shared<Mutex<exchange.Network>>,
+    peers: Vec<str>,
+)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
 {
-    try { control.serve(socket, kept, peers)? } catch {
+    try { control.serve(socket, VERSION, kept, network, peers)? } catch {
         std.sys.IoError { kind, .. } => {
-            log("cannot use $socket: ${kind.message()}. The subcommand forget does not work. A read-only container needs tmpfs: /run")
+            log("cannot use $socket: ${kind.message()}. The subcommands forget and debug do not work. A read-only container needs tmpfs: /run")
         },
         _ => log("cannot use $socket: two routes are the same"),
     }
@@ -305,11 +368,12 @@ fn answer_subcommands(socket: str, kept: view store.Store, peers: Vec<str>)
 
 /// What the program was started to do.
 @derive(Eq, Show)
-enum Command { Serve, Healthcheck, Forget { address: str }, Unknown }
+enum Command { Serve, Healthcheck, Debug, Forget { address: str }, Unknown }
 
 fn command(args: [str]) -> Command {
     if args.is_empty() { return .Serve }
     if args == ["healthcheck"] { return .Healthcheck }
+    if args == ["debug"] { return .Debug }
     if args.len() == 2 && args[0] == "forget" { return .Forget { address: args[1].clone() } }
     .Unknown
 }
@@ -320,6 +384,7 @@ const USAGE: str = """
     Without a subcommand the dashboard starts.
 
     subcommands:
+      debug             prints what the dashboard in this container knows about the other ones
       forget <address>  removes the address of another dashboard that was added in the page
       healthcheck       exits with 0 when the dashboard in this container answers, otherwise with 1
     """
@@ -353,6 +418,7 @@ pub fn main() -> u8 {
                 }
             },
             .Forget { address } => return control.ask_to_forget(control.SOCKET, address, control.FORGET_MS),
+            .Debug => return control.ask_for_debug(control.SOCKET, control.DEBUG_MS),
             .Unknown => { log(USAGE); return 2 },
         }
         log("hereabouts $VERSION")
@@ -366,17 +432,20 @@ pub fn main() -> u8 {
             defer signals.close() ?? ()
             let .Some(kept) = open_store(store.PATH) else { return 1 }
             defer kept.release()
+            let network = Shared.new_mutex(exchange.Network.new(kept.state().id, settings.url, std.sys.Clock.now()))
+            defer network.release_mutex()
             let pool = http.WorkerPool.new(http.WorkerConfig {})?
             defer pool.release()
             let (server, handle) = http.BoundServer.bind(http.ServerConfig {
                 addr: http.ANY_ADDR,
                 port: PORT,
+                config: LIMITS,
                 drain_ms: DRAIN_MS,
             })?
             defer handle.release()
             log("listening on port $PORT")
             provide {
-                Routes.Memory(own, kept), http.Exchange.FromApp,
+                Routes.Memory(own, kept, network), http.Exchange.FromApp,
                 // No route needs a worker yet, so nothing handles one.
                 http.WorkerHandler.None, http.WorkerLane.FromPool(pool),
                 http.SseHub.None, http.Ticker.None, http.PipeLane.None,
@@ -388,9 +457,11 @@ pub fn main() -> u8 {
                     // Next to the server, so that a slow Docker does not delay it.
                     let following = fork { follow_docker(DOCKER_SOCKET, docker.Limits {}, docker.Pace {}, settings, own)? }
                     defer following.cancel()
-                    let settling = fork { settle_lists(own, SETTLE_EVERY_MS)? }
+                    let settling = fork { settle_lists(own, network, LOOK_EVERY_MS)? }
                     defer settling.cancel()
-                    let answering = fork { answer_subcommands(control.SOCKET, kept, settings.peers) }
+                    let keeping = fork { keep_new_id(kept, network, LOOK_EVERY_MS)? }
+                    defer keeping.cancel()
+                    let answering = fork { answer_subcommands(control.SOCKET, kept, network, settings.peers) }
                     defer answering.cancel()
                     server.run_on_signals(signals)?
                 }

@@ -1,0 +1,121 @@
+/// Sends one message to one address and names the outcome (spec §4.5). `prepare` and `finish` are
+/// the two halves around the network, for whoever sends to several addresses at once.
+namespace hereabouts.exchange
+
+/// How long a whole request may take, from connecting to the last byte (spec §4.4).
+const REQUEST_MS: u64 = 5000
+
+@derive(Eq, Show)
+enum Outcome {
+    /// A valid answer from the server with this ID.
+    Ok { from: str },
+    RedirectsToHttps,
+    IncompatibleVersion,
+    NotADashboard,
+    /// Completes a sentence that starts with the address.
+    Unreachable { reason: str },
+}
+
+/// A request that can be sent, and what has to be remembered until its answer.
+struct Prepared { request: http.ClientRequest, priv draft: Draft }
+
+/// What one request brought.
+@derive(Eq, Show)
+struct Sent {
+    outcome: Outcome,
+    /// What the entries of the answer changed here.
+    applied: Applied,
+    /// What `Network.arrived` returned: how many entries did not fit, when that is worth a line in the log.
+    newly_left_out: u64,
+}
+
+/// `url` is in the canonical form. `receiver` is the server that is expected there, when we know one.
+fn prepare(network: view Shared<Mutex<Network>>, url: str, receiver: Option<str>) -> Prepared needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let draft = network.with_mutex { mut n => n.draft(receiver, now) }
+    let limit = http.ClientTimeout {
+        connect_ms: REQUEST_MS, headers_ms: REQUEST_MS, total_ms: REQUEST_MS, idle_ms: REQUEST_MS,
+    }
+    let request = http.ClientRequest.post("$url$PATH")
+        .with_json_body(write_message(draft.message))
+        .with_timeout(limit)
+        .with_max_response_bytes(MAX_MESSAGE_BYTES)
+    Prepared { request, draft }
+}
+
+/// Merges the answer and keeps the outcome.
+fn finish(
+    network: view Shared<Mutex<Network>>,
+    url: str,
+    move prepared: Prepared,
+    result: Result<http.ClientResponse, http.ClientError>,
+) -> Sent needs { std.sys.Clock, std.sys.Random } {
+    let (outcome, message) = judge(result)
+    let spare_id = hereabouts.store.draw_id() ?? ""
+    // Without a spare ID nothing may be merged. The system always gives one, except when it is broken.
+    let received = decode_all(match message {
+        .Some(answer) if !spare_id.is_empty() => answer.servers.clone(),
+        _ => [],
+    })
+    let wall_ms = wall_ms()
+    let now = std.sys.Clock.now()
+    let draft = prepared.draft
+    network.with_mutex { mut n => {
+        let applied = Applied {}
+        let newly_left_out = 0u64
+        if outcome is .Ok { from } {
+            applied = n.receive(move received, Arrival { answer_from: .Some(from.clone()), spare_id, wall_ms, now })
+            newly_left_out = n.arrived(move draft, from)
+        }
+        n.keep_outcome(url, outcome, now)
+        Sent { outcome: outcome.clone(), applied, newly_left_out }
+    } }
+}
+
+/// Exchanges lists with one address.
+fn send(network: view Shared<Mutex<Network>>, url: str, receiver: Option<str>) -> Sent
+    needs { http.Client, std.sys.Clock, std.sys.Random }
+{
+    let prepared = prepare(network, url, receiver)
+    let result = try http.Client.execute(prepared.request)
+    finish(network, url, move prepared, result)
+}
+
+/// The outcome, and the message when it is `Ok`.
+priv fn judge(result: Result<http.ClientResponse, http.ClientError>) -> (Outcome, Option<Message>) {
+    match result {
+        .Ok(answer) => judge_answer(answer),
+        .Err(.Request { kind, .. }) => (.Unreachable { reason: reason_of(kind) }, .None),
+        // Something answered, but that was not HTTP or it was too large.
+        .Err(.Response { .. }) => (.NotADashboard, .None),
+    }
+}
+
+priv fn judge_answer(answer: http.ClientResponse) -> (Outcome, Option<Message>) {
+    if answer.status == 409 { return (.IncompatibleVersion, .None) }
+    if answer.status >= 300 && answer.status < 400 {
+        let target = std.text.ascii_lower_str(answer.header("Location") ?? "")
+        return (if target.starts_with("https://") { .RedirectsToHttps } else { .NotADashboard }, .None)
+    }
+    if answer.status != 200 { return (.NotADashboard, .None) }
+    match try read_message(answer.bytes()) {
+        .Ok(message) => (.Ok { from: message.from.clone() }, .Some(message.clone())),
+        .Err(.Protocol) => (.IncompatibleVersion, .None),
+        .Err(.Unreadable) => (.NotADashboard, .None),
+    }
+}
+
+priv fn reason_of(kind: http.RequestError) -> str {
+    match kind {
+        .Dns { .. } => "the name does not resolve",
+        .Timeout { .. } => "no answer within ${REQUEST_MS / 1000} seconds",
+        .Transport { .. } | .BodyRead { .. } => "the connection broke",
+        .Cancelled => "stopped while sending",
+        _ => "no connection",
+    }
+}
+
+/// The time of day in milliseconds. A clock before 1970 is a clock at 0.
+fn wall_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000
+}

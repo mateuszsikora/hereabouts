@@ -1,0 +1,121 @@
+/// A message (spec §4.1, §4.4): reading and writing its text, and choosing what goes into one.
+/// Pure functions.
+namespace hereabouts.exchange
+
+/// The only version of the format so far.
+const PROTOCOL: u64 = 1
+
+/// For a request and for an answer.
+const MAX_MESSAGE_BYTES: u64 = 512 * 1024
+
+/// `servers` are entries as raw JSON, which nobody has checked yet.
+@derive(Eq, Show)
+struct Message { from: str, servers: Vec<str> }
+
+/// Why a text is not a message for us.
+@derive(Copy, Eq, Show)
+enum BadMessage { Unreadable, Protocol }
+
+@derive(Copy, std.Json)
+priv struct Versioned { protocol: u64 }
+
+@derive(std.Json)
+priv struct Received { from: str, servers: Vec<Raw> }
+
+fn read_message(body: [u8]) -> Message fails { BadMessage } {
+    let text = std.text.from_utf8_slice(body) ?? fail BadMessage.Unreadable
+    // The version alone first: another one may differ in everything else.
+    let version = (std.json.decode<Versioned>(text) ?? fail BadMessage.Unreadable).protocol
+    if version != PROTOCOL { fail BadMessage.Protocol }
+    let received = std.json.decode<Received>(text) ?? fail BadMessage.Unreadable
+    if !is_id(received.from) { fail BadMessage.Unreadable }
+    Message { from: received.from.clone(), servers: [one.json.clone() for one in received.servers] }
+}
+
+fn write_message(message: Message) -> str {
+    // The entries go in as they are: encoding them again could change their bytes (spec §3.1).
+    "${head(message.from)}${std.text.join(message.servers, ",")}$TAIL"
+}
+
+priv fn head(from: str) -> str { "{\"protocol\":$PROTOCOL,\"from\":\"$from\",\"servers\":[" }
+
+priv const TAIL: str = "]}"
+
+/// How far the messages to one server have come. An empty one is for a server that got none yet.
+@derive(Eq, Show)
+struct Turn {
+    /// The ID where the last message ended, of the entries that were in it only because of their turn.
+    after: str = "",
+    /// By ID, the revision of the newest content that was in a message to this server.
+    told: Map<str, u64> = Map.new(),
+    /// Something was left out of the last message.
+    is_cut: bool = false,
+}
+
+/// What goes into a message.
+@derive(Eq, Show)
+struct Chosen {
+    servers: Vec<str>,
+    /// The ID and the revision of each of them.
+    sent: Vec<(str, u64)>,
+    /// How many entries did not fit.
+    left_out: u64,
+    /// `Turn.after` once the message arrived at the server that it was chosen for.
+    after: str,
+}
+
+/// Chooses from `out`, which is what `Registry.outgoing` returned for this receiver (spec §4.4). Our
+/// own entry and that of the receiver are always in. Then come the entries with content that the
+/// receiver did not get from us yet, the oldest news first, and then the others in turn.
+fn choose(move out: Vec<Outgoing>, own_id: str, receiver: Option<str>, turn: Turn, max: u64) -> Chosen {
+    let chosen = Chosen { servers: [], sent: [], left_out: 0, after: turn.after.clone() }
+    let used = head(own_id).len() + TAIL.len()
+    let news: Vec<Outgoing> = []
+    let later: Vec<Outgoing> = []
+    let sooner: Vec<Outgoing> = []
+    for one in move out {
+        if one.id == own_id || receiver == .Some(one.id.clone()) {
+            used += one.raw.len() + 1
+            chosen.take(one)
+        } else if turn.told.get_cloned(one.id) != .Some(one.revision) {
+            news.push(move one)
+        } else if one.id > turn.after {
+            later.push(move one)
+        } else {
+            sooner.push(move one)
+        }
+    }
+    news.sort_by { (a: Outgoing, b: Outgoing) -> Ordering => a.revision.cmp(b.revision) }
+    let in_turn = news.len()
+    let queue = move news
+    queue.append_move(move later)
+    queue.append_move(move sooner)
+    for i in 0..queue.len() {
+        let size = queue[i].raw.len() + 1
+        // Nothing smaller may overtake this one, or a large entry would never have its turn.
+        if used + size > max {
+            chosen.left_out = queue.len() - i
+            break
+        }
+        used += size
+        chosen.take(queue[i])
+        if i >= in_turn { chosen.after = queue[i].id.clone() }
+    }
+    chosen
+}
+
+priv fn Chosen.take(mut chosen: Chosen, one: Outgoing) {
+    chosen.servers.push(one.raw.clone())
+    chosen.sent.push((one.id.clone(), one.revision))
+}
+
+/// A message arrived at the server of this turn. `was_for_it` is false when the message was chosen
+/// for another server: then it says nothing about whose turn it is here.
+fn Turn.add(mut turn: Turn, chosen: Chosen, was_for_it: bool) {
+    for (id, revision) in chosen.sent {
+        // Messages can overtake each other.
+        turn.told.insert(id.clone(), std.num.max(revision, turn.told.get_cloned(id) ?? 0))
+    }
+    if was_for_it { turn.after = chosen.after.clone() }
+    turn.is_cut = chosen.left_out > 0
+}

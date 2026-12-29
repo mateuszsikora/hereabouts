@@ -1,0 +1,52 @@
+/// The endpoint that other dashboards send their lists to (spec §4.3). It is answered on the poll
+/// loop, so nothing here may wait (PLAN §4.1).
+namespace hereabouts.exchange
+
+const PATH: str = "/api/v1/exchange"
+
+@derive(std.Json)
+priv struct Refusal { error: str, @std.Json(omit_empty: true) supported: Vec<u64> = [] }
+
+/// Merges the message in `body` and answers with our own. The caller keeps `body` within
+/// `MAX_MESSAGE_BYTES`, before it is in memory.
+fn answer_message(network: view Shared<Mutex<Network>>, content_type: Option<str>, body: [u8]) -> http.Response
+    needs { std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    if !is_json(content_type ?? "") { return refuse(415, "the Content-Type has to be application/json", []) }
+    let message = read_message(body) catch {
+        BadMessage.Unreadable => return refuse(400, "not a message of hereabouts", []),
+        BadMessage.Protocol => return refuse(409, "unsupported protocol", [PROTOCOL]),
+    }
+    let received = decode_all(message.servers)
+    let spare_id = hereabouts.store.draw_id() ?? return refuse(500, "no random bytes", [])
+    let wall_ms = wall_ms()
+    let now = std.sys.Clock.now()
+    // Decoded before the lock and written after it, so that nobody waits for that (PLAN §4.3).
+    let (reply, cut) = network.with_mutex { mut n => {
+        let _ = n.receive(move received, Arrival { spare_id, wall_ms, now })
+        let draft = n.draft(.Some(message.from.clone()), now)
+        let reply = draft.message.clone()
+        (reply, n.arrived(move draft, message.from))
+    } }
+    if cut > 0 { std.sys.Stdio.eprintln(left_out_text(cut, message.from)) }
+    protected(http.Response.text(200, write_message(reply)).with_content_type("application/json"))
+}
+
+/// A line for the log. It comes once, when messages to that server begin to be too large.
+fn left_out_text(count: u64, receiver: str) -> str {
+    "the list is too large for one message to $receiver. Entries of other servers that wait for the next ones: $count"
+}
+
+/// Forms on other web pages cannot send this type, so they cannot send messages.
+priv fn is_json(content_type: str) -> bool {
+    let kind = content_type.split(";").get(0) ?? ""
+    std.text.ascii_lower_str(kind.trim()) == "application/json"
+}
+
+priv fn refuse(status: u16, error: str, supported: Vec<u64>) -> http.Response {
+    protected(http.Response.json(status, Refusal { error: error.clone(), supported: supported.clone() }))
+}
+
+priv fn protected(move response: http.Response) -> http.Response {
+    response.with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "no-store")
+}

@@ -43,7 +43,7 @@ When two issues contradict each other, or a rule turns out to be wrong or imposs
 
 ## Lessons
 
-All but the ones about zsh, `SIGINT`, the path of a socket, the cancel in a loop and `--init` come from the trial in #1.
+All but the ones about zsh, `SIGINT`, the path of a socket, the cancel in a loop, `--init` and the server in a task come from the trial in #1.
 
 - **Never wait inside a handler on the poll loop.** Symptom: a handler that calls its own server times out, and every page waits. Cause: `http.serve` runs handlers on the poll loop. Instead: `BodyPlan.Worker` with a `WorkerPool`, and keep `/api/v1/exchange` off the pool, so that waiting handlers cannot starve it.
 - **Install the GCC of the target before cross-building.** Symptom: `unable to find library -lgcc_eh`, `cannot open crtend.o`. Cause: the musl sysroot is not enough, Clang also needs libgcc of the target. Instead: install `gcc-aarch64-linux-gnu` or `gcc-x86-64-linux-gnu`.
@@ -57,3 +57,4 @@ All but the ones about zsh, `SIGINT`, the path of a socket, the cancel in a loop
 - **Put the Unix socket of a test in `/tmp`, not in `TMPDIR`.** Symptom: `std.sys.Unix.listen` fails in a `TempDir.new()` on macOS, but not on Linux. Cause: the path of a socket has 104 bytes at most there, and `TMPDIR` alone takes about half of it. Instead: `TempDir.new_in("/tmp", "hereabouts-")`.
 - **Look for the cancel yourself in a loop over sockets.** Symptom: a cancelled task goes on for ever and its `scope` never ends; a test hangs, often on Linux and rarely on macOS. Cause: `accept`, `recv` and `connect` of Blood notice a cancel only after they have waited for 20 ms, so a loop whose next call is always ready sooner never notices. Instead: `while !std.tasks.scope_cancelled()`. `std.tasks.sleep` always looks.
 - **Give a container that runs QEMU `--init`.** Symptom: the program dies in QEMU, but the container goes on and only its health check fails, with exit code 132. Cause: QEMU ends itself with the signal that stopped the program, and Linux does not deliver such a signal to the first process of a container. Instead: `docker run --init`, and the container ends with 132 at once.
+- **Bind a server in the task that runs it.** Symptom: `worker_violation` on `fork { server.run() }`. Cause: a task can take neither an `http.BoundServer` from outside nor layers with state that is not shareable. Instead: give the task the port and the `Shared` values, and let it bind and `provide` there, as `control.serve` does.

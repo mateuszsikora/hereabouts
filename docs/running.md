@@ -51,7 +51,7 @@ The dashboard keeps its ID and the addresses of other dashboards in `/data/state
 - Two dashboards must not share a volume.
 - When the file cannot be written, for example because the disk is full, the dashboard goes on. The page has a warning, and the log says why. Solve that and restart the container: the warning stays until the file is written again, and that happens at a start or when an address changes.
 - A file that cannot be read is kept as `state.json.corrupt`, and the dashboard starts as a new server.
-- With `--read-only`, the container also needs `--tmpfs /run`, or `tmpfs: /run` in Compose. Otherwise the subcommand `forget` does not work.
+- With `--read-only`, the container also needs `--tmpfs /run`, or `tmpfs: /run` in Compose. Otherwise the subcommands `forget` and `debug` do not work.
 
 ## Forget an address
 
@@ -60,6 +60,24 @@ docker exec hereabouts /hereabouts forget dashboard.server-b.example.lan
 ```
 
 This removes the address of another dashboard that was added in the page. The page cannot add one yet (#12). For an address from `PEERS`, change `PEERS` instead. One that came from another server disappears by itself, 7 days after that server was last heard of.
+
+## What it knows about other servers
+
+```sh
+docker exec hereabouts /hereabouts debug
+```
+
+This prints the ID and the address of the dashboard, every server it has heard of, and every address it sends to with the last outcome. The page shows only its own server so far (#12), and the dashboard does not send by itself yet (#11), so an address is "not tried yet".
+
+The same list as other dashboards get it, from any machine in the network:
+
+```sh
+curl -s http://dashboard.server-a.example.lan/api/v1/exchange \
+  -H 'Content-Type: application/json' \
+  -d '{"protocol":1,"from":"00000000000000000000000000000000","servers":[]}'
+```
+
+An answer with `301` means that nginx-proxy sends everybody to `https`. Dashboards talk over `http`, so set `HTTPS_METHOD=noredirect` on the container of the dashboard.
 
 ## Root and docker.sock
 

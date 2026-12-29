@@ -1,0 +1,117 @@
+namespace hereabouts.exchange
+
+/// What the endpoint answers, and its log.
+struct Replied { status: u16, body: str, log: str }
+
+fn post(network: view Shared<Mutex<Network>>, content_type: Option<str>, body: str) -> Replied
+    needs { std.sys.Clock, std.sys.Random } fails { std.Malformed }
+{
+    provide { std.sys.Stdio.Capture } {
+        let answer = answer_message(network, content_type, std.bytes.of_str(body))
+        assert answer.header("Content-Type") == .Some("application/json")
+        assert answer.header("Cache-Control") == .Some("no-store")
+        Replied { status: answer.status, body: text_of(answer), log: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+fn text_of(answer: http.Response) -> str {
+    match answer.body { .Text(text) => text.clone(), .Bytes(bytes) => std.text.from_utf8_slice(bytes) ?? "", _ => "" }
+}
+
+fn post_json(network: view Shared<Mutex<Network>>, body: str) -> Replied
+    needs { std.sys.Clock, std.sys.Random } fails { std.Malformed }
+{
+    post(network, .Some("application/json"), body)?
+}
+
+test "every refusal" {
+    provide { std.sys.Host } {
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        let good = write_message(Message { from: id_of("b"), servers: [raw_of("b", 1)] })
+        for kind in [Option<str>.None, .Some("text/plain"), .Some("application/x-www-form-urlencoded"), .Some("application/json-seq"), .Some("")] {
+            let refused = post(network, kind, good)?
+            assert refused.status == 415 && refused.body.contains("application/json")
+        }
+        for body in ["", "<html>", "{}", json("{'protocol':1,'from':'x','servers':[]}")] {
+            assert post_json(network, body)?.status == 400
+        }
+        let newer = post_json(network, json("{'protocol':2,'servers':'x'}"))?
+        assert newer.status == 409
+        assert newer.body == r#"{"error":"unsupported protocol","supported":[1]}"#
+        // Nothing of all that was merged.
+        assert !network.with_mutex { mut n => n.registry.knows(id_of("b")) }
+        for kind in ["application/json; charset=utf-8", "Application/JSON"] {
+            assert post(network, .Some(kind.clone()), good)?.status == 200
+        }
+    }
+}
+
+test "the answer already has what the request brought, and always the entry of the sender" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } {
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        let request = write_message(Message { from: id_of("b"), servers: [raw_of("b", 500), raw_of("c", 7)] })
+        let answer = read_message(std.bytes.of_str(post_json(network, request)?.body))?
+        assert answer.from == id_of("a")
+        assert digits(answer) == "abc"
+        assert answer.servers.contains(raw_of("b", 500))
+
+        // After two hours both are dead here. Then b asks, and its clock is behind.
+        std.sys.Clock.Test.advance(std.time.millis(2 * 3_600_000))
+        let late = write_message(Message { from: id_of("b"), servers: [raw_of("b", 3)] })
+        let answer = read_message(std.bytes.of_str(post_json(network, late)?.body))?
+        assert digits(answer) == "ab"
+        assert answer.servers.contains(raw_of("b", 500))
+    } }
+}
+
+test "what an intermediary does not know goes through it unchanged" {
+    provide { std.sys.Host } {
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        let strange = raw_at(address("b"), "b", 5, json(", 'future' : 1,'services':[{'name':'x','urls':['javascript:x','http://x.lan'],'state':'running','new':[ ]}]"))
+        let _ = post_json(network, write_message(Message { from: id_of("b"), servers: [strange.clone()] }))?
+        let answer = post_json(network, write_message(Message { from: id_of("c"), servers: [raw_of("c", 1)] }))?
+        assert answer.body.contains(strange)
+    }
+}
+
+test "an entry of 100 KiB does not stop the others in its message" {
+    provide { std.sys.Host } {
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        let servers: Vec<str> = [raw_of("b", 1), large("c", 1, 100 * 1024), "5", raw_of("d", 1)]
+        let answer = post_json(network, write_message(Message { from: id_of("b"), servers }))?
+        assert digits(read_message(std.bytes.of_str(answer.body))?) == "abd"
+    }
+}
+
+test "the log has one line when the list begins to be too large" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } {
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        network.with_mutex { mut n => {
+            for i in 0..MANY.len() { let _ = n.gets([large(MANY[i..i + 1], 1, 60_000)], T0) }
+        } }
+        // One whose entry we have, and one of whom we know nothing.
+        for (from, count) in [(id_of("b"), 7u64), ("0".repeat(31).concat("1"), 7)] {
+            let ask = write_message(Message { from: from.clone(), servers: [] })
+            let logs = [post_json(network, ask)?.log.clone() for _ in 0..3]
+            assert logs == ["${left_out_text(count, from)}\n", "", ""]
+        }
+    } }
+}
+
+test "another server with our ID: a new ID, and the old one is a foreign entry in the answer" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } {
+        let network = Shared.new_mutex(network_of("a"))
+        defer network.release_mutex()
+        std.sys.Clock.Test.advance(std.time.millis(20 * 60_000))
+        let clone = raw_at(address("b"), "a", MAX_TIME, "")
+        let answer = read_message(std.bytes.of_str(post_json(network, write_message(Message { from: id_of("a"), servers: [clone.clone()] }))?.body))?
+        assert answer.from != id_of("a") && is_id(answer.from)
+        assert answer.from == network.with_mutex { mut n => n.registry.own_id.clone() }
+        assert answer.servers.len() == 2 && answer.servers.contains(clone)
+    } }
+}

@@ -1,0 +1,132 @@
+/// What this server knows about the network: the entries, and what is remembered about messages.
+/// One value behind one lock, which the page, the endpoint and the sending share. Without network,
+/// disk or clock, like `Registry`, and with the same meaning of `now` and `wall_ms`.
+namespace hereabouts.exchange
+
+/// So many turns are remembered of servers whose entry we do not have. Each one can be as long as the
+/// list of all servers.
+priv const MAX_STRANGERS: u64 = 100
+
+/// So much is remembered about senders of entries that are too large, and about addresses. The one
+/// that nothing was heard about for the longest time goes first.
+priv const MAX_REMEMBERED: u64 = 1000
+
+struct Network {
+    registry: Registry,
+    /// By the ID of the receiver, for servers whose entry we have.
+    priv turns: Map<str, Turn>,
+    /// The same for all others. Anybody can invent an ID, so these have a limit of their own.
+    priv strangers: Map<str, Turn>,
+    /// By ID.
+    priv too_large: Map<str, TooLarge>,
+    /// By address, in canonical form.
+    priv tried: Map<str, Tried>,
+}
+
+/// The versions of one entry that were dropped because of their size.
+@derive(Copy, Eq, Show)
+struct TooLarge { count: u64, last_bytes: u64, last_at: u64 }
+
+/// The last request to an address.
+@derive(Eq, Show)
+struct Tried {
+    outcome: Outcome,
+    at: u64,
+    /// Which ID answered there the last time that one did.
+    answered: Option<str>,
+}
+
+/// `own_url` is in the canonical form.
+fn Network.new(own_id: str, own_url: str, now: u64) -> Network {
+    Network {
+        registry: Registry.new(own_id, own_url, now),
+        turns: Map.new(), strangers: Map.new(), too_large: Map.new(), tried: Map.new(),
+    }
+}
+
+/// Publishes our own entry when it says something else than before.
+fn Network.publish(mut n: Network, own: Own, wall_ms: u64, now: u64) {
+    if !n.registry.says(own) { n.registry.publish_own(own.clone(), wall_ms, now) }
+}
+
+/// Merges the entries of a message.
+fn Network.receive(mut n: Network, move received: Entries, arrival: Arrival) -> Applied {
+    let Entries { entries, dropped } = move received
+    for one in dropped {
+        let .Some(id) = one.id else { continue }
+        if one.reason != .TooLarge { continue }
+        let before = match n.too_large.get_view(id) { .Some(seen) => seen.count, .None => 0 }
+        remember(mut n.too_large, id, TooLarge { count: before + 1, last_bytes: one.bytes, last_at: arrival.now }, MAX_REMEMBERED)
+    }
+    n.registry.apply(move entries, arrival)
+}
+
+/// A message on its way. It counts only when it arrived.
+struct Draft {
+    message: Message,
+    /// The server that the message was made for.
+    priv expected: Option<str>,
+    priv chosen: Chosen,
+}
+
+/// `receiver` is the server that the message is for, when we know its ID.
+fn Network.draft(n: Network, receiver: Option<str>, now: u64) -> Draft {
+    let own_id = n.registry.own_id.clone()
+    let turn = n.turn_of(receiver ?? "")
+    let chosen = choose(n.registry.outgoing(receiver, now), own_id, receiver, turn, MAX_MESSAGE_BYTES)
+    Draft { message: Message { from: own_id, servers: chosen.servers.clone() }, expected: receiver.clone(), chosen }
+}
+
+fn Network.turn_of(n: Network, id: str) -> Turn {
+    n.turns.get_cloned(id) ?? n.strangers.get_cloned(id) ?? Turn {}
+}
+
+/// The message arrived at the server with this ID, which can be another one than expected. An answer
+/// counts as arrived. Returns how many entries did not fit when that is worth a line in the log:
+/// when nothing was left out of the message to this server before. Otherwise 0.
+fn Network.arrived(mut n: Network, move draft: Draft, receiver: str) -> u64 {
+    let turn = n.turn_of(receiver)
+    let was_cut = turn.is_cut
+    turn.add(draft.chosen, draft.expected == .Some(receiver.clone()))
+    for id in turn.told.keys() {
+        if !n.registry.knows(id) { let _ = turn.told.remove(id) }
+    }
+    if n.registry.knows(receiver) {
+        let _ = n.strangers.shift_remove(receiver)
+        n.turns.insert(receiver.clone(), move turn)
+    } else {
+        remember(mut n.strangers, receiver, move turn, MAX_STRANGERS)
+    }
+    if was_cut { 0 } else { draft.chosen.left_out }
+}
+
+/// Keeps the outcome of a request to `url`, which is in the canonical form.
+fn Network.keep_outcome(mut n: Network, url: str, outcome: Outcome, now: u64) {
+    let answered: Option<str> = match outcome {
+        .Ok { from } => .Some(from.clone()),
+        _ => match n.tried.get_view(url) { .Some(last) => last.answered.clone(), .None => .None },
+    }
+    remember(mut n.tried, url, Tried { outcome: outcome.clone(), at: now, answered }, MAX_REMEMBERED)
+}
+
+fn Network.last_try(n: Network, url: str) -> Option<Tried> { n.tried.get_cloned(url) }
+
+/// The dropped versions by ID, also of servers that we have no entry of.
+fn Network.dropped(n: Network) -> Map<str, TooLarge> { n.too_large.clone() }
+
+/// Forgets the servers without a rise for 7 days (spec §6.1), with the turns of their messages.
+fn Network.expire(mut n: Network, now: u64) -> Vec<Forgotten> {
+    let forgotten = n.registry.expire(now)
+    for one in forgotten { let _ = n.turns.remove(one.id) }
+    forgotten
+}
+
+/// The map keeps the order in which the keys came, so the first one is the oldest.
+priv fn remember<T>(mut m: Map<str, T>, key: str, move value: T, max: u64) {
+    let _ = m.shift_remove(key)
+    if m.len() >= max {
+        let oldest = m.keys_view()[0].clone()
+        let _ = m.shift_remove(oldest)
+    }
+    m.insert(key.clone(), move value)
+}

@@ -113,7 +113,7 @@ test "a field we do not know is passed on byte for byte" {
     let raw = raw_at(address("b"), "b", 5, json(", 'future': 1,'services':[ 5, {'name':'x'} ]"))
     let r = published()
     let _ = receive_one(mut r, raw, T0)
-    assert r.outgoing(.None, T0).get(1)? == Outgoing { id: id_of("b"), raw }
+    assert r.outgoing(.None, T0).get(1)? == Outgoing { id: id_of("b"), raw, revision: 2 }
 }
 
 test "a dropped entry does not stop the others" {

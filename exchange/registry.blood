@@ -31,10 +31,14 @@ struct Registry {
     priv conflict: Option<Warning> = .None,
     /// By ID, our own entry included.
     priv known: Map<str, Known>,
+    /// How many times an entry with new content was stored, for `Known.revision`.
+    priv revisions: u64 = 0,
 }
 
 priv struct Known {
     entry: Entry,
+    /// Grows with every new content (spec §3.6), over all servers, so the lower one is the older.
+    revision: u64,
     /// Since when we know this ID with this address.
     known_since: u64,
     /// When we saw the last rise. The first sight counts as one (spec §6.1).
@@ -95,8 +99,13 @@ enum Warning {
     TakenId { old_id: str, url: str },
 }
 
+/// `revision` stays the same as long as the content does.
 @derive(Eq, Show)
-struct Outgoing { id: str, raw: str }
+struct Outgoing { id: str, raw: str, revision: u64 }
+
+/// An entry with everything that `debug` says about it (spec §8.8).
+@derive(Eq, Show)
+struct Listed { server: KnownServer, bytes: u64, hidden: bool }
 
 /// The address of a server that is forgotten.
 @derive(Eq, Show)
@@ -149,7 +158,7 @@ fn Registry.outgoing(r: Registry, receiver: Option<str>, now: u64) -> Vec<Outgoi
     let others: Vec<Outgoing> = []
     for id in r.ids(now) {
         let .Some(known) = r.known.get_view(id) else { continue }
-        let one = Outgoing { id: id.clone(), raw: known.entry.raw.clone() }
+        let one = Outgoing { id: id.clone(), raw: known.entry.raw.clone(), revision: known.revision }
         if id == r.own_id {
             own.push(move one)
         } else if receiver == .Some(id.clone()) || (known.age(now) < DEAD_NS && !hidden.contains(id)) {
@@ -159,6 +168,22 @@ fn Registry.outgoing(r: Registry, receiver: Option<str>, now: u64) -> Vec<Outgoi
     own.append_move(move others)
     own
 }
+
+/// Every entry that is not forgotten, hidden ones too, sorted by ID.
+fn Registry.list(r: Registry, now: u64) -> Vec<Listed> {
+    let hidden = r.addresses(now).hidden
+    let all: Vec<Listed> = []
+    for id in r.ids(now) {
+        let .Some(known) = r.known.get_view(id) else { continue }
+        all.push(Listed { server: r.shown(known, now), bytes: known.entry.raw.len(), hidden: hidden.contains(id) })
+    }
+    all
+}
+
+/// Whether our own entry says this already.
+fn Registry.says(r: Registry, own: Own) -> bool { r.own == .Some(own.clone()) }
+
+fn Registry.knows(r: Registry, id: str) -> bool { r.known.contains(id) }
 
 /// Forgets the servers without a rise for 7 days, and says whose address to forget (spec §6.1).
 fn Registry.expire(mut r: Registry, now: u64) -> Vec<Forgotten> {
@@ -233,15 +258,19 @@ priv fn Registry.set(mut r: Registry, move entry: Entry, rise: bool, now: u64) -
     let id = entry.id.clone()
     let changed = true
     if !r.known.contains(id) {
-        r.known.insert(move id, Known { entry: move entry, known_since: now, risen: now, rises: [now] })
+        r.revisions += 1
+        r.known.insert(move id, Known { entry: move entry, revision: r.revisions, known_since: now, risen: now, rises: [now] })
         return true
     }
+    let next = r.revisions + 1
     let _ = r.known.modify(id) { mut known =>
         changed = known.entry.content != entry.content
+        if changed { known.revision = next }
         if known.entry.content.url != entry.content.url { known.known_since = now }
         if rise { known.rise(now) }
         known.entry = entry.clone()
     }
+    if changed { r.revisions = next }
     changed
 }
 
