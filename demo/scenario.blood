@@ -1,0 +1,126 @@
+/// Who is in the simulated network and what happens there. Every name and address is invented.
+///
+/// Only causes stand here: a container is ill, a server is without power. What the page makes of them,
+/// such as stale or offline, is for `exchange/` to say.
+///
+/// All times are minutes of one cycle, and a minute passes in a second of the visit (`demo/lan.blood`).
+/// So minute 30 is what a visitor sees after half a minute, and then again in every cycle.
+namespace hereabouts.demo
+
+/// Then everything starts again. The network at the end is the one of the beginning, so nobody sees a jump.
+const CYCLE: u64 = 150
+
+/// So much of the cycle before is played too, because the first view already has servers that went
+/// silent a while ago. It has to reach back to when the last of them still ran.
+const HISTORY: u64 = 75
+
+/// From minute `from` until minute `to`, which can be in the next cycle.
+@derive(Copy)
+struct Span { from: u64, to: u64 }
+
+const ALWAYS: Span = Span { from: 0, to: CYCLE }
+const NEVER: Span = Span { from: 0, to: 0 }
+
+fn Span.has(span: Span, minute: u64) -> bool {
+    if span.from <= span.to { minute >= span.from && minute < span.to } else { minute >= span.from || minute < span.to }
+}
+
+/// One machine. Its dashboard has the address `dashboard.<name>.example.lan`.
+struct Plan {
+    name: str,
+    peers: Vec<str> = [],
+    without_power: Span = NEVER,
+    containers: Vec<Placed>,
+}
+
+struct Placed {
+    container: hereabouts.docker.Container,
+    there: Span = ALWAYS,
+    ill: Span = NEVER,
+}
+
+fn dashboard_of(name: str) -> str { "http://dashboard.$name.example.lan" }
+
+/// The first one is the server that the visitor looks at. Nobody has the address of the last one until
+/// the visitor adds it.
+fn plans() -> Vec<Plan> {
+    [
+        Plan { name: "cellar", peers: [dashboard_of("living-room")], containers: [
+            // The state changes in front of the visitor, on the server of the page itself.
+            Placed { ill: Span { from: 15, to: 40 }, ..healthy("backups", "backups.example.lan") },
+            running("calendar", "calendar.example.lan"),
+            with_certificate(healthy("files", "files.example.lan")),
+            healthy("gallery", "gallery.example.lan"),
+            running("sandbox", "*.sandbox.example.lan"),
+            with_certificate(healthy("vault", "vault.example.lan")),
+            healthy("wiki", "wiki.example.lan,notes.example.lan"),
+        ] },
+        Plan { name: "living-room", peers: [dashboard_of("garage")], containers: [
+            running("home", "home.example.lan"),
+            healthy("media", "media.example.lan"),
+            healthy("music", "music.example.lan"),
+            Placed { ill: ALWAYS, ..healthy("paperwork", "paperwork.example.lan") },
+            running("photo-frame", "photo-frame.example.lan"),
+            // A new service, which the page learns from the other server.
+            Placed { there: Span { from: 25, to: 135 }, ..running("radio", "radio.example.lan") },
+        ] },
+        // Silent for half an hour in the first view, then offline, and back after a minute of the visit.
+        Plan { name: "garage", peers: [dashboard_of("summer-house")], without_power: Span { from: 125, to: 60 }, containers: [
+            running("cameras", "cameras.example.lan"),
+            running("doorbell", "doorbell.example.lan"),
+            stopped("printer", "printer.example.lan"),
+            healthy("zigbee", "zigbee.example.lan"),
+        ] },
+        // Offline in the first view.
+        Plan { name: "summer-house", without_power: Span { from: 85, to: 45 }, containers: [
+            with_certificate(healthy("git", "git.example.lan")),
+            healthy("monitoring", "monitoring.example.lan"),
+            running("speedtest", "speedtest.example.lan"),
+            running("weather", "weather.example.lan"),
+        ] },
+        Plan { name: "workshop", containers: [
+            healthy("inventory", "inventory.example.lan"),
+            running("laser-cutter", "laser-cutter.example.lan"),
+            healthy("manuals-wiki", "manuals.example.lan"),
+        ] },
+    ]
+}
+
+priv fn running(name: str, hosts: str) -> Placed {
+    Placed { container: hereabouts.docker.Container { name: name.clone(), status: "running", virtual_host: hosts.clone() } }
+}
+
+priv fn healthy(name: str, hosts: str) -> Placed {
+    let Placed { container, .. } = running(name, hosts)
+    Placed { container: hereabouts.docker.Container { health: "healthy", ..container } }
+}
+
+priv fn stopped(name: str, hosts: str) -> Placed {
+    let Placed { container, .. } = running(name, hosts)
+    Placed { container: hereabouts.docker.Container { status: "exited", ..container } }
+}
+
+/// Its links are `https`.
+priv fn with_certificate(move placed: Placed) -> Placed {
+    let hosts = placed.container.virtual_host.clone()
+    placed.container.letsencrypt_host = hosts
+    placed
+}
+
+/// What Docker on this machine says in this minute.
+fn Plan.containers_at(plan: Plan, minute: u64) -> Vec<hereabouts.docker.Container> {
+    let all: Vec<hereabouts.docker.Container> = []
+    for one in plan.containers {
+        if !one.there.has(minute) { continue }
+        let container = one.container.clone()
+        if one.ill.has(minute) { container.health = "unhealthy" }
+        all.push(move container)
+    }
+    all
+}
+
+/// Whether Docker says something else than in the minute before.
+fn Plan.changes_at(plan: Plan, minute: u64) -> bool {
+    let before = (minute + CYCLE - 1) % CYCLE
+    plan.containers.any { one => one.there.has(before) != one.there.has(minute) || one.ill.has(before) != one.ill.has(minute) }
+}

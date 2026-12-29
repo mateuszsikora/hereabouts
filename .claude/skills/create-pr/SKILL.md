@@ -53,8 +53,9 @@ Stage new files by name first, because `check-refs.py` reads only what Git track
 | anything | `python3 scripts/check-refs.py` and `scripts/check-private.sh` |
 | `scripts/`, `.githooks/`, `image/check-instructions.sh` | `python3 -m unittest discover -s scripts/tests` |
 | `image/`, the toolchain, a package | the targets `check` and `old` of `image/Dockerfile`, for both architectures (PLAN §5.1) |
-| the program | `blood check`, `blood lint`, `blood test` |
+| the program or `demo/` | `blood check`, `blood lint`, `blood test` |
 | `web/` | the same, and `node --test web/*_tests.mjs web/*/*_tests.mjs` |
+| `demo/` or the program | `node --test demo/*_tests.mjs`; it needs `wasm-ld` |
 | `store/`, `control/` or the start of the program | the checks of the program, and `image/state-test.sh <image>` on a new image |
 
 Read the hints of `check-refs.py`; a hint can be a wrong number. Write down what each command showed. Only that goes under Verification.

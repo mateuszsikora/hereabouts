@@ -5,6 +5,8 @@
 !image/check-instructions.sh
 !image/allowed-instructions.txt
 **/*_tests.blood
+# The demo is not a part of the program.
+demo/**
 .blood
 .git
 .context

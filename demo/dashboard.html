@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hereabouts</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light dark; }
+body { margin: 0; padding: 3rem 1.5rem; font: 1rem/1.5 system-ui, sans-serif; text-align: center; }
+/* The dashboard takes the place of this page. The sentence is for when that does not happen. */
+p { animation: appear 0s 3s both; }
+[data-failed] p { animation: none; }
+@keyframes appear { from { visibility: hidden; } }
+</style>
+<noscript><style>p { animation: none; }</style></noscript>
+</head>
+<body>
+<p>This demo of hereabouts, a dashboard for the services behind nginx-proxy, needs JavaScript and WebAssembly. If it does not appear here, <a href="https://github.com/mateuszsikora/hereabouts" target="_top">read about it in the repository</a>.</p>
+<script type="module">
+import { start } from "./loader.js";
+start(window);
+</script>
+</body>
+</html>

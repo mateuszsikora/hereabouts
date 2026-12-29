@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -25,6 +25,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | README and quick start | #14 | planned |
 | Published images | #15 | planned |
 | Public repository | #16 | planned |
+| Demo with a simulated network | #30 | exists; publishing waits for #16 |
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
 | Highlands with search, station filters and stale and offline notices for test data | none | exists |
 | Design Archipelago with its map, settings for theme and design | none | exists |
@@ -48,7 +49,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 
 ### 3.1 Files of the program
 
-The files of #3 to #12 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #12, #17 and #30 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
@@ -71,6 +72,7 @@ The files of #3 to #12 and #17 exist, the rest is planned. A directory is create
 | `exchange/schedule`, `exchange/targets`, `exchange/sender` | `schedule` says when to send, and `targets` makes one list of addresses per server; `sender` takes the events, wakes the task in `main` and sends one round. `sender_tests` also has a network of several servers in simulated time | #11 |
 | `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, and `state-test.sh`, which tests the file, the subcommands and one message in containers. The tests of the instruction check are in `scripts/tests/` | #6, #8 |
 | `e2e/` | scenarios with containers | #13 |
+| `demo/` | the demo ([ADR 0014](ADR/0014-the-demo-runs-our-own-code-in-the-browser.md)), which is in neither the program nor the image. `scenario` has the invented servers and what happens to them, `lan` plays their network with the functions of the program, and `main` is the module that answers one request; `lan_tests` covers the first two. `build.mjs` makes the site, `backend.mjs` runs the module in the browser and in Node, `loader.mjs` puts the dashboard into `dashboard.html`, and `index.html` has the bar around it; `site_tests.mjs` covers the built site, the module and the loader | #30 |
 
 ### 3.2 Files of the repository
 
@@ -120,6 +122,8 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | `scripts/check-private.sh` | private names in the working tree; the hook does the same for commits | exists |
 | `blood check`, `blood lint`, `blood test` | the program | exists |
 | `node --test web/*_tests.mjs web/*/*_tests.mjs` | the scripts of the page, with a small DOM of its own; not the drawing of the map, because Node has no WebGL | exists |
+| `node demo/build.mjs` | the demo builds, for `wasm32-wasip1`; it needs `wasm-ld` | exists |
+| `node --test demo/*_tests.mjs` | the demo: every file that its pages name, the time of a refresh, the loader with a small page of its own. It builds the site itself | exists |
 | `docker buildx build -f image/Dockerfile --platform linux/<arch> .` | the image builds; `<arch>` is `amd64` or `arm64` | exists |
 | the same with `--target check` | no instruction that old processors lack (§5.3) | exists |
 | the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, answers, and stops with exit code 0 within 5 seconds | exists |
@@ -129,6 +133,8 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 ### 5.2 CI
 
 One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. `state-test.sh` runs only for amd64, because it needs an image for the processor of the machine. #13 adds the scenarios.
+
+On `main` the same workflow then publishes the demo to GitHub Pages, in a job of its own that is the only one with the permissions for it. While the repository is private, that job is skipped, because Pages does not work there. After #16 the maintainer switches Pages on, with GitHub Actions as the source, and the next push to `main` publishes.
 
 ### 5.3 Old processors
 
@@ -154,7 +160,7 @@ The milestones are the ones on GitHub.
 | M0: Foundation | #1, #2, #3 | language confirmed, documents, an empty program with CI |
 | M1: One server | #4, #5, #6, #7 | a usable dashboard for a single server |
 | M2: Many servers | #8, #9, #10, #11, #12, #13 | every dashboard shows the whole network, tested in real topologies |
-| M3: Release | #14, #15, #16 | documented, published, public |
+| M3: Release | #30, #14, #15, #16 | documented, published, public, with a demo |
 | After v1 | #17 | `VIRTUAL_HOST_MULTIPORTS` |
 
 #9 depends only on `address.blood` and can be written in parallel with #4 to #8.

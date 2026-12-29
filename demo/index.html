@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A demo of hereabouts, a dashboard for the services behind nginx-proxy on a few servers in one local network. All data is invented.">
+<title>hereabouts: demo</title>
+<link rel="icon" href="data:,">
+<style>
+/* So that the dashboard in the frame follows the system too. */
+:root { color-scheme: light dark; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; height: 100dvh; font: 0.875rem/1.4 system-ui, sans-serif; }
+p { margin: 0; padding: 0.5rem 1rem; background: #1c2430; color: #f4f6f8; text-align: center; overflow-wrap: anywhere; }
+a { color: #ffd479; white-space: nowrap; }
+a:focus-visible { outline: 2px solid #ffd479; outline-offset: 2px; }
+iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+</style>
+</head>
+<body>
+<!-- The bar is outside the frame, so it covers nothing of any design. -->
+<p><strong>Demo with invented data.</strong> A second here is a minute in the network. At the end of the page you can add a server. <a href="https://github.com/mateuszsikora/hereabouts">hereabouts on GitHub</a></p>
+<iframe src="dashboard.html" title="The dashboard"></iframe>
+</body>
+</html>

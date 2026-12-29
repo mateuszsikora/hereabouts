@@ -1,0 +1,61 @@
+/// The backend of the demo, a program without network and disk that a browser runs as WebAssembly
+/// (docs/ADR/0014). It reads one request from standard input and writes the answer to
+/// standard output. Then it ends, and the next request starts it again.
+namespace hereabouts.demo
+
+/// A request to the dashboard, with what the browser keeps for it.
+@derive(std.Json)
+struct Asked {
+    method: str = "GET",
+    path: str,
+    /// Without `?`.
+    query: str = "",
+    /// A form, as a browser sends it.
+    body: str = "",
+    /// Since the start of the visit.
+    visit_ms: u64 = 0,
+    added: Vec<Added> = [],
+    design: Option<str> = .None,
+    theme: Option<str> = .None,
+}
+
+/// The first line of the answer. The body follows, as it is.
+@derive(std.Json)
+struct Head { status: u16, content_type: str, @std.Json(omit_empty: true) location: Option<str> }
+
+/// The same routes as in the program, as far as the demo has them.
+fn answer(asked: Asked) -> http.Response {
+    match (asked.method, asked.path) {
+        ("GET", "/") => {
+            let shown = lan_at(plans(), asked.visit_ms, asked.added).shown()
+            let adding = hereabouts.web.adding_named((try std.url.query_param(asked.query, "add")).ok() ?? "")
+            hereabouts.web.page_response(shown, hereabouts.web.Choice {}.with(asked.design, asked.theme), adding)
+        },
+        ("GET", "/api/v1/servers") => hereabouts.web.servers_response(lan_at(plans(), asked.visit_ms, asked.added).shown()),
+        ("POST", "/peers") => {
+            let address = http.Form.get_cloned(http.Form.parse(asked.body), "address") ?? ""
+            let lan = lan_at(plans(), asked.visit_ms, asked.added)
+            hereabouts.web.adding_response(lan.add(address))
+        },
+        ("GET", "/settings.js") => hereabouts.web.script_response(hereabouts.web.SETTINGS),
+        // Not in the program: the export asks for it, so that a new design needs no change here.
+        ("GET", "/designs") => http.Response.json(200, [design.id() for design in hereabouts.web.designs()]),
+        ("GET", path) => file(path) ?? http.Response.status(404),
+        _ => http.Response.status(404),
+    }
+}
+
+priv fn file(path: str) -> Option<http.Response> {
+    let parts = path.split("/")
+    if parts.len() != 4 || parts[1] != "designs" { return .None }
+    hereabouts.web.design_named(parts[2])?.file(parts[3])
+}
+
+pub fn main() fails { std.json.Bad, std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let answer = answer(std.json.decode<Asked>(std.sys.Stdio.read_all_bytes(1024 * 1024)?.to_str()?)?)
+        let head = Head { status: answer.status, content_type: answer.content_type.clone(), location: answer.header("Location") }
+        std.sys.Stdio.write_out("${std.json.encode(head)}\n")?
+        std.sys.Stdio.write_out(answer.body.as_bytes())?
+    }
+}
