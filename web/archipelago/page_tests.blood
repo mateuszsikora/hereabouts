@@ -6,7 +6,7 @@ fn fixture() -> hereabouts.web.Servers needs { std.sys.Fs } fails { std.sys.IoEr
 
 /// The page of a server that knows this.
 fn page_of(services: Option<Vec<hereabouts.docker.Service>>, docker_away: bool) -> str {
-    page(hereabouts.web.servers(hereabouts.web.own(services, docker_away)), hereabouts.web.Choice {}).into_str()
+    page(hereabouts.web.alone(hereabouts.web.own(services, docker_away)), hereabouts.web.Choice {}).into_str()
 }
 
 test "the HTML is the one that the script builds" {

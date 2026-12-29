@@ -23,7 +23,7 @@ test "every design has the settings, says the theme and loads files that exist" 
     let own = own(.Some([gallery()]), false)
     for design in designs() {
         for theme in themes() {
-            let html = design.page(servers(own), Choice { design, theme }).into_str()
+            let html = design.page(alone(own), Choice { design, theme }).into_str()
             assert html.contains("data-theme=\"${theme.id()}\"")
             assert html.contains("<details id=\"settings\">") && html.contains("src=\"/settings.js\"")
             assert html.split(" checked").len() == 3
@@ -40,7 +40,7 @@ test "every design has the settings, says the theme and loads files that exist" 
 test "every design shows every warning" {
     // Also that the file cannot be written, next to one about Docker (spec §7.2).
     let known = Own { unsaved: true, ..own(.Some([gallery()]), true) }
-    let shown = servers(known)
+    let shown = alone(known)
     assert shown.warnings == [OLD_LIST, UNSAVED]
     for design in designs() {
         let html = design.page(shown, Choice { design }).into_str()

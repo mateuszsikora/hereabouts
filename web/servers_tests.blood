@@ -9,15 +9,123 @@ fn gallery() -> hereabouts.docker.Service {
     hereabouts.docker.Service { name: "gallery", urls: ["http://gallery.example.lan"], state: "healthy" }
 }
 
+/// The data of the page of a server that knows nobody else.
+fn alone(own: Own) -> Servers {
+    servers(own, hereabouts.exchange.Registry.new("a".repeat(32), own.url, 0), 0)
+}
+
 test "the JSON of one server" {
-    assert std.json.encode(servers(own(.Some([gallery()]), false)))
-        == r#"{"servers":[{"name":"server-a","url":"http://dashboard.server-a.example.lan","self":true,"status":"available","#
+    assert std.json.encode(alone(own(.Some([gallery()]), false)))
+        == r#"{"servers":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"server-a","url":"http://dashboard.server-a.example.lan","self":true,"status":"available","#
             .concat(r#""last_seen_seconds":0,"truncated":false,"services":[{"name":"gallery","urls":["http://gallery.example.lan"],"state":"healthy"}]}],"warnings":[]}"#)
 }
 
 test "the JSON tells an empty list from an unknown one" {
-    assert std.json.encode(servers(own(.Some([]), false))).contains(r#""services":[]"#)
-    assert !std.json.encode(servers(own(.None, true))).contains("services\"")
+    assert std.json.encode(alone(own(.Some([]), false))).contains(r#""services":[]"#)
+    assert !std.json.encode(alone(own(.None, true))).contains("services\"")
+}
+
+const SECOND_NS: u64 = 1_000_000_000
+
+/// The entry of another server, with `rest` behind its `id`, `time` and `url`.
+fn entry(digit: str, url: str, time: u64, rest: str) -> str {
+    "{\"id\":\"${digit.repeat(32)}\",\"time\":$time,\"url\":\"$url\"$rest}"
+}
+
+fn named(name: str) -> str { ",\"name\":\"$name\",\"services\":[]" }
+
+/// What our server, with the ID `own_digit`, knows after these entries arrived at these seconds.
+fn knowing(own_digit: str, arrived: Vec<(u64, str)>) -> hereabouts.exchange.Registry {
+    let registry = hereabouts.exchange.Registry.new(own_digit.repeat(32), own(.None, false).url, 0)
+    for (second, raw) in arrived {
+        let received = hereabouts.exchange.decode_all([raw.clone()])
+        registry.apply(received.entries, hereabouts.exchange.Arrival { spare_id: "9".repeat(32), wall_ms: 0, now: second * SECOND_NS })
+    }
+    registry
+}
+
+/// Names, with what tells them apart and with our own one marked.
+fn names(shown: Servers) -> Vec<str> {
+    ["${one.name}${if one.distinction is .Some(text) { " ($text)" } else { "" }}${if one.is_self { " *" } else { "" }}" for one in shown.servers]
+}
+
+test "servers are sorted by name, and our own one has no special place" {
+    let registry = knowing("5", [
+        (1, entry("1", "http://dash-c.example.lan", 1, named("server-c"))),
+        (1, entry("2", "http://dash-b.example.lan", 1, named("Server-B"))),
+        (1, entry("3", "http://192.0.2.10:8080", 1, "")),
+    ])
+    let shown = servers(own(.Some([gallery()]), false), registry, SECOND_NS)
+    assert names(shown) == ["192.0.2.10", "server-a *", "Server-B", "server-c"]
+    assert shown.warnings.is_empty()
+    // Ours has the current list, and one that says nothing about its services has none.
+    assert shown.servers[1].services == .Some([gallery()]) && shown.servers[0].services.is_none()
+}
+
+test "two servers with one name can be told apart, in the same order on both" {
+    let (a, b) = ("http://dash-1.example.lan", "http://dash-2.example.lan:8080")
+    let expected: Vec<str> = ["raspberrypi (dash-2.example.lan:8080)", "raspberrypi (dash-1.example.lan)", "server-c"]
+    let others = entry("c", "http://dash-c.example.lan", 1, named("server-c"))
+    let on_first = Own { name: "raspberrypi", url: a.clone(), ..own(.Some([]), false) }
+    let on_second = Own { name: "raspberrypi", url: b.clone(), ..own(.Some([]), false) }
+    let first = servers(on_first, knowing("2", [(1, others.clone()), (1, entry("1", b, 1, named("raspberrypi")))]), SECOND_NS)
+    let second = servers(on_second, knowing("1", [(1, entry("2", a, 1, named("raspberrypi"))), (1, others)]), SECOND_NS)
+    assert [name.replace(" *", "") for name in names(first)] == expected
+    assert [name.replace(" *", "") for name in names(second)] == expected
+    assert first.servers[1].is_self && second.servers[0].is_self
+}
+
+test "a server is stale, then dead, and comes back" {
+    let url = "http://dash-b.example.lan"
+    let services = ",\"name\":\"server-b\",\"services\":[{\"name\":\"notes\",\"urls\":[\"http://notes.example.lan\"],\"state\":\"healthy\"}]"
+    let registry = knowing("a", [(0, entry("b", url, 1, services))])
+    let cases = [
+        (0u64, "available", "", "healthy"), (14 * 60, "available", "", "healthy"), (17 * 60, "stale", "last seen 17 min ago", "healthy"),
+        (2 * 3600, "dead", "offline, last seen 2 h ago", "unknown"),
+    ]
+    for (second, status, says, state) in cases {
+        let other = servers(own(.Some([]), false), registry, second * SECOND_NS).servers[1]
+        assert other.status == status && note(other) == says
+        let list = other.services ?? []
+        // The link stays.
+        assert list.len() == 1 && list[0].state == state && list[0].urls == ["http://notes.example.lan"]
+    }
+    let back = hereabouts.exchange.decode_all([entry("b", url, 2, services)])
+    registry.apply(back.entries, hereabouts.exchange.Arrival { spare_id: "9".repeat(32), wall_ms: 0, now: 7201 * SECOND_NS })
+    assert servers(own(.Some([]), false), registry, 7201 * SECOND_NS).servers[1].status == "available"
+}
+
+test "live servers with one address, and a taken ID, are warnings that say what to do" {
+    let shared = "http://dash-s.example.lan"
+    let arrived: Vec<(u64, str)> = []
+    for i in 1..4u64 {
+        for digit in ["b", "c"] { arrived.push((i * 300, entry(digit, shared, i, named("raspberrypi")))) }
+    }
+    let shown = servers(own(.Some([]), false), knowing("a", arrived), 900 * SECOND_NS)
+    assert names(shown) == ["raspberrypi (dash-s.example.lan, ID bbbbbbbb)", "raspberrypi (dash-s.example.lan, ID cccccccc)", "server-a *"]
+    assert shown.warnings.len() == 1
+    for part in [shared.clone(), "raspberrypi (ID bbbbbbbb), raspberrypi (ID cccccccc)", "Change VIRTUAL_HOST or SERVER_URL"] {
+        assert shown.warnings[0].contains(part)
+    }
+
+    // An answer from a server with our ID and another address.
+    let registry = knowing("a", [])
+    let clone = hereabouts.exchange.decode_all([entry("a", shared, 1, named("server-a"))])
+    registry.apply(clone.entries, hereabouts.exchange.Arrival { answer_from: .Some("a".repeat(32)), spare_id: "9".repeat(32), wall_ms: 0, now: SECOND_NS })
+    let after = servers(own(.Some([]), false), registry, SECOND_NS)
+    assert [one.id[0..1].clone() for one in after.servers] == ["9", "a"] && after.servers[0].is_self
+    assert after.warnings.len() == 1 && after.warnings[0].contains(shared) && after.warnings[0].contains("restart the container")
+}
+
+test "what another server says about itself stays text in every design" {
+    let registry = knowing("a", [(0, entry("b", "http://dash-b.example.lan", 1,
+        ",\"name\":\"<script>alert(1)</script>\",\"truncated\":true,\"services\":[{\"name\":\"<img src=x onerror=alert(1)>\",\"urls\":[\"javascript:alert(1)\",\"http://x.example.lan/\\\"onmouseover=\\\"alert(1)\"],\"patterns\":[\"<b>\"],\"state\":\"healthy\"}]"))])
+    let shown = servers(own(.Some([]), false), registry, 0)
+    for design in designs() {
+        let html = design.page(shown, Choice { design }).into_str()
+        assert html.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && html.contains("&lt;img src=x") && html.contains(TRUNCATED)
+        for bad in ["<script>alert", "<img", "<b>", "\"onmouseover", "href=\"javascript"] { assert !html.contains(bad) }
+    }
 }
 
 test "how long ago a server was seen" {

@@ -340,7 +340,7 @@ When the list does not fit into one message (§4.4), asking again brings the nex
 - An entry that has only a newer `time` is not passed on at once, but with the next message. The same holds for a change in fields we do not know. So no message can circle for ever.
 - Being asked is no reason to send.
 - Changes that arrive while a round is running are collected into **one** further round.
-- To one server there is never more than one request at a time, as far as we know which addresses belong to it. §5.3 has the exceptions.
+- To one server there is never more than one request at a time, as far as we know which addresses belong to it. §5.3 has the exceptions, and the form of §7.5 is one more: it asks at once, also during a round.
 
 ### 5.2 Where we send
 
@@ -407,7 +407,7 @@ server-c  offline, last seen 2 h ago
 ```
 
 - Servers are sorted by name, and the order is the same on every dashboard. Our own server is only marked, not moved to the top.
-- Servers with the same name, such as two `raspberrypi`, are sorted by ID and show the host of their address next to the name.
+- Names are compared as in §2.5. Servers with the same name, such as two `raspberrypi`, are sorted by ID and show the host of their address next to the name, with its port when it has one. When the address is the same too (§3.5), the first 8 digits of the ID follow.
 - The heading of a group is a link to that server's dashboard.
 - A server without a rise for 15 minutes says "last seen 17 min ago". A dead one is greyed out and says "offline", and its services are `unknown`. The links stay.
 - The state is always written as text, never shown by colour alone.
@@ -462,20 +462,20 @@ server-c  offline, last seen 2 h ago
 }
 ```
 
-`status` is `available`, `stale` or `dead` (§6.1). `patterns` is left out of a service when it is empty. `services` is left out while nobody knows them, because Docker has not answered since the start; an empty list means that there are none (§7.2). `warnings` is a list of texts, each one as the page shows it (§7.2).
+`servers` has the order of the page (§7.1). `distinction` is there only when another server has the same name, and is the text that the page shows next to it. `status` is `available`, `stale` or `dead` (§6.1). `patterns` is left out of a service when it is empty. `services` is left out while nobody knows them, because Docker has not answered since the start; an empty list means that there are none (§7.2). `warnings` is a list of texts, each one as the page shows it (§7.2).
 
 ### 7.5 Adding an address
 
 `POST /peers` is a normal form with one field, `address`. It works without JavaScript.
 
 1. The address is brought to the canonical form (§8.3).
-2. One exchange is sent to it, and its outcome is waited for, 5 seconds at most.
+2. One exchange is sent to it, and its outcome is waited for, 5 seconds at most (§4.5 has the one case that takes longer).
 3. On success the address is stored as a manual address (§8.4).
 4. The answer is `303` to `/?add=<code>`, so that a reload does not send the form again.
 
 | Code | Text on the page, in short |
 |---|---|
-| `added` | Added. |
+| `added` | Added. If its services are missing here, they appear as soon as that dashboard has read them from Docker. |
 | `self` | This is the dashboard you are looking at. (Nothing is stored.) |
 | `invalid` | This is not an address. Shows an example. |
 | `https` | Dashboards talk over `http://`. |
@@ -483,11 +483,14 @@ server-c  offline, last seen 2 h ago
 | `unreachable` | No connection. If that server can reach this one, add this address over there instead. |
 | `redirect` | The address redirects to `https`. Set `HTTPS_METHOD=noredirect` on that dashboard. |
 | `incompatible` | That dashboard has a version that this one does not understand. |
-| `not-ready` | The dashboard there has not read its services from Docker yet. Try again in a moment. (Nothing is stored.) |
+| `not-ready` | The dashboard there is not ready, for example because it has not read its services from Docker yet. Try again in a moment. (Nothing is stored.) |
 
 - An unknown code shows nothing. The page never repeats text from the URL, so a prepared link cannot put words on it.
 - Only `added` stores the address.
-- "Self" is recognised as in §5.4. When the answer has our ID and no entry of that ID, which decides nothing there, the code is `not-ready`.
+- "Self" is recognised as in §5.4. When the answer has our ID and decides nothing there, usually because it has no entry of that ID, the code is `not-ready`. Our own address in the canonical form is `self` without a request, because nothing is ever sent to it (§5.2).
+- The message stands at the top of the page, above everything that grows with the number of servers. The form is below the list.
+- The answer is merged like any other (§4.5), so after `added` the page already shows the servers that came with it. The new one itself can be missing: until it has read its services from Docker, its answer has no entry of its own (§4.1), and an entry can be hidden because of its address (§3.5).
+- When the file cannot be written, the code is `added` too, and the page has the warning of §7.2.
 - Other requests are answered as usual while the form waits.
 
 ### 7.6 Protection of the form
@@ -505,7 +508,8 @@ In this design a map stands next to the list, or above it on a narrow screen. It
 - It is drawn from the list in the page and asks for nothing itself. It changes when the list changes.
 - A light that is on is healthy or running. One that blinks inside a ring is starting, a red diamond is unhealthy, an empty ring is stopped or unknown. A dead server is a grey island.
 - The same servers and services give the same islands on every dashboard and after every visit. A new one can move the others.
-- The name of an unhealthy service comes before other names. A name that would cover another one is left out, and pointing at the light shows it.
+- The name of an unhealthy service comes before those of other services. A name that would cover another one is left out, and pointing at the light shows it.
+- The names of servers come before those of services, and our own comes first. They follow the same rule: one that would cover another one is left out, and pointing at a light of that server shows it. The address that tells two servers with one name apart (§7.1) is left out before a name is, and always on a narrow screen.
 - Pointing at a service in the list lights it up on the map, and the other way round. A click on a light opens the first address of the service. Dragging turns the map.
 - After 45 seconds without a touch, and in a hidden tab, nothing is drawn any more. With "reduce motion" in the system nothing moves by itself.
 

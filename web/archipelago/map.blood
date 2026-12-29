@@ -176,8 +176,10 @@ function readServers(place) {
     const title = heading.firstChild ? heading.firstChild.textContent : "";
     // Two servers may have one name. Each still gets an island of its own.
     seen.set(title, (seen.get(title) || 0) + 1);
+    const distinction = section.querySelector("h2 small");
     return {
       title,
+      distinction: distinction ? distinction.textContent : "",
       name: seen.get(title) > 1 ? `${title} ${seen.get(title)}` : title,
       link: section.querySelector("h2 a"),
       self: section.dataset.self === "true",
@@ -453,6 +455,26 @@ function viewOf({ yaw, tilt, away, x, z }, aspect, shift) {
   return view;
 }
 
+function meet(one, other) {
+  return one[0] < other[2] && other[0] < one[2] && one[1] < other[3] && other[1] < one[3];
+}
+
+// Which signs of servers have room, the most important one first. `short` and `full` are the sizes
+// without and with the address that tells two servers with one name apart. A name that would cover
+// an earlier one is left out, and an address that would cover any sign. Gives the size and the area of
+// each sign, or null.
+function placeSigns(signs) {
+  const placed = signs.map(() => null);
+  for (const size of ["short", "full"]) {
+    signs.forEach(({ x, y, [size]: [width, height] }, i) => {
+      if (size === "full" && !placed[i]) return;
+      const area = [x - width / 2 - 1, y - height - 1, x + width / 2 + 1, y + 1];
+      if (!placed.some((other, j) => other && j !== i && meet(area, other.area))) placed[i] = { size, area };
+    });
+  }
+  return placed;
+}
+
 function startMap(list) {
   // The style makes room for the map with this query. A browser that does not know it would put
   // the list on top of the map.
@@ -558,7 +580,7 @@ function startMap(list) {
     const nextShape = JSON.stringify(servers.map((s) => [s.name, s.status, s.services.map((one) => one.name)]));
     const nextContent = JSON.stringify([
       nextShape,
-      servers.map((s) => [s.self, address(s.link), s.services.map((one) => [one.state, address(one.link)])]),
+      servers.map((s) => [s.self, s.distinction, address(s.link), s.services.map((one) => [one.state, address(one.link)])]),
     ]);
     if (nextShape === shape) {
       // The land stays. The rows of the list are new, so the islands and lights get theirs.
@@ -622,13 +644,18 @@ function startMap(list) {
       return { made, label, kind, ...spot };
     };
     const servers = islands.map((island) => {
-      const made = sign("server", island.server.title, island.server.link, { x: island.x, y: island.y, z: island.z, weight: 3 });
+      const made = sign("server", island.server.title, island.server.link, { island, x: island.x, y: island.y, z: island.z, weight: 3 });
       made.made.dataset.status = island.server.status;
       if (island.server.self) {
         made.made.dataset.self = "true";
         const here = document.createElement("i");
         here.append("you are here");
         made.label.append(here);
+      }
+      if (island.server.distinction) {
+        const place = document.createElement("small");
+        place.append(island.server.distinction);
+        made.label.append(place);
       }
       return made;
     });
@@ -644,9 +671,11 @@ function startMap(list) {
     names.replaceChildren(...signs.map((one) => one.made));
     for (const one of signs) {
       const { width, height } = one.label.getBoundingClientRect();
+      one.made.classList.add("short");
+      const short = one.label.getBoundingClientRect();
       // A sign stands on a pole, whose length is in the style.
       const pole = one.light ? 0 : parseFloat(getComputedStyle(one.label).bottom);
-      Object.assign(one, { width, height, pole, shown: false });
+      Object.assign(one, { width, height, pole, short: [short.width, short.height], full: [width, height], shown: false });
       if (!one.light) continue;
       one.made.addEventListener("pointerenter", () => choose(one.light, true));
       one.made.addEventListener("pointerleave", () => choose(null));
@@ -684,25 +713,40 @@ function startMap(list) {
     sorted = now;
     // Names that would cover another one are left out; the light stays, and it can be pointed at.
     const taken = signs.flatMap((one, i) => (one.light ? [[spots[i][0] - 6, spots[i][1] - 6, spots[i][0] + 6, spots[i][1] + 6, one]] : []));
-    const inOrder = signs.map((one, i) => [one, spots[i]]).sort(([a], [b]) => (b.light && b.light === chosen) - (a.light && a.light === chosen));
-    for (const [one, [x, y]] of inOrder) {
-      const top = one.light ? y - one.height / 2 : y - one.pole - one.height;
-      const areas = (one.light ? [x + 10, x - 10 - one.width] : [x - one.width / 2]).map((left) => [left - 3, top - 1, left + one.width + 3, top + one.height + 1, one]);
+    const show = (one, shown) => {
+      if (shown !== one.shown) one.made.classList.toggle("shown", shown);
+      one.shown = shown;
+    };
+    const spotted = signs.map((one, i) => [one, spots[i]]);
+    // Servers come first: the one that is pointed at, then our own.
+    const rank = ({ island }) => (island.lights.includes(chosen) ? 2 : 0) + (island.server.self ? 1 : 0);
+    const servers = spotted.filter(([one]) => !one.light).sort(([a], [b]) => rank(b) - rank(a));
+    placeSigns(servers.map(([{ pole, short, full }, [x, y]]) => ({ x, y: y - pole, short, full }))).forEach((sign, i) => {
+      const [one] = servers[i];
+      show(one, Boolean(sign));
+      if (!sign) return;
+      one.named = [...sign.area, one];
+      taken.push(one.named);
+      one.made.classList.toggle("short", sign.size === "short");
+    });
+    const lights = spotted.filter(([one]) => one.light).sort(([a], [b]) => (b.light === chosen) - (a.light === chosen));
+    for (const [one, [x, y]] of lights) {
+      const top = y - one.height / 2;
+      const areas = [x + 10, x - 10 - one.width].map((left) => [left - 3, top - 1, left + one.width + 3, top + one.height + 1, one]);
       // What is broken always has its name, even over the light of a neighbour.
       const blocks = (other) => other[4] !== one && (one.weight < 2 || other[4].named === other);
       const free = areas.find(
         (area) =>
           area[0] > panel && area[2] < width && area[1] > 0 && area[3] < height &&
-          !taken.some((other) => blocks(other) && area[0] < other[2] && other[0] < area[2] && area[1] < other[3] && other[1] < area[3]),
+          !taken.some((other) => blocks(other) && meet(area, other)),
       );
       const area = free || areas[0];
-      const shown = Boolean(free) || !one.light || one.light === chosen;
+      const shown = Boolean(free) || one.light === chosen;
       if (shown) one.named = area;
-      if (one.light) one.made.classList.toggle("left", area === areas[1]);
+      one.made.classList.toggle("left", area === areas[1]);
       if (shown) taken.push(area);
-      if (shown !== one.shown) one.made.classList.toggle("shown", shown);
-      one.made.classList.toggle("chosen", Boolean(one.light) && one.light === chosen);
-      one.shown = shown;
+      show(one, shown);
+      one.made.classList.toggle("chosen", one.light === chosen);
     }
   }
 

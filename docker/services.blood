@@ -185,7 +185,7 @@ priv fn name_of(container: Container) -> Name {
 
 /// The case of A to Z decides only between names that are equal without it, so that `Wiki` does
 /// not come before `gallery` (spec §2.5).
-priv fn compare_names(a: str, b: str) -> std.Ordering {
+fn compare_names(a: str, b: str) -> std.Ordering {
     let order = std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b))
     if order == .Equal { a.cmp(b) } else { order }
 }

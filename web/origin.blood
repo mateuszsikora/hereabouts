@@ -1,0 +1,18 @@
+/// The protection of the form that adds an address (spec §7.6). There is no login, so this keeps other
+/// web pages from sending the form through the visitor's browser.
+namespace hereabouts.web
+
+/// Whether a page of this dashboard sent the request. The host and the port count, but not the scheme
+/// and not the default ports: a proxy in front of us may speak `https`, and we only see `http`.
+///
+/// `Sec-Fetch-Site` is of no use here, because browsers send it only to `https` and `localhost`.
+fn is_same_origin(origin: Option<str>, host: Option<str>) -> bool {
+    let sender = std.text.ascii_lower_str(origin ?? "")
+    let place = sender.strip_prefix("http://") ?? sender.strip_prefix("https://") ?? return false
+    let ours = without_default_port(std.text.ascii_lower_str(host ?? ""))
+    !ours.is_empty() && without_default_port(place) == ours
+}
+
+priv fn without_default_port(host: str) -> str {
+    host.strip_suffix(":80") ?? host.strip_suffix(":443") ?? host.clone()
+}

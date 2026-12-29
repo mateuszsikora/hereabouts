@@ -64,6 +64,8 @@ test "a known path with the wrong method names the right one" {
             assert answer.status == 405
             assert answer.header("Allow") == .Some("GET, HEAD")
         }
+        let form = get("/peers")?
+        assert form.status == 405 && form.header("Allow") == .Some("POST")
     }
 }
 
@@ -133,7 +135,7 @@ test "the headers of the page and the API" {
             let answer = get(path)?
             assert answer.header("X-Content-Type-Options") == .Some("nosniff")
             assert answer.header("Cache-Control") == .Some("no-store")
-            // With `no-referrer` browsers send `Origin: null`, and the form of #12 would not work.
+            // With `no-referrer` browsers send `Origin: null`, and the form that adds an address would not work.
             assert answer.header("Referrer-Policy") == .None
             assert !std.text.ascii_lower_str(answer.text()?).contains("referrer")
             // All of it: without one of the `'self'` the browser blocks the style, the script or its requests.
@@ -276,7 +278,7 @@ test "Docker fails after a first good read" {
         let good = one_container(r#"["VIRTUAL_HOST=wiki.example.lan"]"#)
         let seen = watch([good.clone(), broken()])?
         assert seen.log == "services found: 1\ncannot read Docker: status 500 for $LIST\n"
-        let shown = web.servers(seen.own)
+        let shown = web.alone(seen.own)
         assert shown.warnings == [web.OLD_LIST]
         assert (shown.servers[0].services ?? [])[0].name == "wiki"
 
@@ -284,7 +286,7 @@ test "Docker fails after a first good read" {
         let back = watch([good.clone(), good.clone(), broken(), broken(), good.clone(), good])?
         assert back.log
             == "services found: 1\ncannot read Docker: status 500 for $LIST\nDocker answers, services found: 1\n"
-        assert web.servers(back.own).warnings.is_empty()
+        assert web.alone(back.own).warnings.is_empty()
     }
 }
 
@@ -292,13 +294,13 @@ test "Docker fails from the start" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let seen = watch([broken(), broken()])?
         assert seen.log == "cannot read Docker: status 500 for $LIST\n"
-        let shown = web.servers(seen.own)
+        let shown = web.alone(seen.own)
         assert shown.warnings == [web.NO_LIST]
         assert shown.servers[0].services.is_none()
 
         let later = watch([broken(), [docker.ok(LIST, "[]")]])?
         assert later.log.ends_with("\nDocker answers, services found: 0\n")
-        assert web.servers(later.own).warnings.is_empty()
+        assert web.alone(later.own).warnings.is_empty()
         assert later.own.lists.current == .Some([])
     }
 }
@@ -449,7 +451,7 @@ test "the stream breaks" {
             let now = own.with_mutex { mut own => own.clone() }
             assert state_of(now.lists.current) == "running"
             assert now.lists.wait.is_none()
-            assert web.servers(now).warnings == [web.OLD_LIST]
+            assert web.alone(now).warnings == [web.OLD_LIST]
             // Several attempts, and a change that no event tells.
             let before = times_asked(stage, "/events")
             assert eventually_asked(stage, "/events", before + 3)?
@@ -793,7 +795,7 @@ fn while_serving(
     services: Vec<docker.Service>,
     body: |view Shared<Mutex<exchange.Network>>, view Shared<Mutex<web.Own>>, str| -> () fails E,
 )
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Client }
     fails { std.sys.IoError, std.tasks.Cancelled, E }
 {
     let port = unused_port()?
@@ -815,6 +817,33 @@ fn while_serving(
     }
 }
 
+/// The same for a dashboard that says this about itself, also another address, and keeps the others here.
+@inline
+fn while_storing(
+    says: web.Own,
+    digit: str,
+    port: u16,
+    kept: view store.Store,
+    body: |view Shared<Mutex<exchange.Network>>, view Shared<Mutex<web.Own>>| -> () fails E,
+)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Client }
+    fails { std.sys.IoError, std.tasks.Cancelled, E }
+{
+    let own = Shared.new_mutex(says.clone())
+    defer own.release_mutex()
+    let network = Shared.new_mutex(exchange.Network.new(digit.repeat(32), says.url, std.sys.Clock.now()))
+    defer network.release_mutex()
+    let sender = exchange.Sender.new(std.sys.Clock.now())
+    defer sender.release()
+    let _ = publish(own.with_mutex { mut own => own.clone() }, own, network)
+    scope {
+        let serving = fork { serve_on(port, own, kept, network, sender) ?? () }
+        defer serving.cancel()
+        assert answers(port)?
+        body(network, own)?
+    }
+}
+
 fn serving_own(digit: str, url: str, services: Vec<docker.Service>) -> web.Own {
     web.Own {
         name: "server-$digit", url: url.clone(),
@@ -830,7 +859,7 @@ fn while_exchanging(
     peers: Vec<str>,
     body: |view Shared<Mutex<exchange.Network>>, view Shared<Mutex<web.Own>>| -> () fails E,
 )
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Client }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Client }
     fails { std.sys.IoError, std.tasks.Cancelled, E }
 {
     let url = "http://127.0.0.1:$port"
@@ -873,15 +902,25 @@ fn serve_on(
     network: view Shared<Mutex<exchange.Network>>,
     sender: view exchange.Sender,
 )
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
-    fails { std.sys.IoError, http.RouteConflict }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, http.Client }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
+    let pool = http.WorkerPool.new(http.WorkerConfig {})?
+    defer pool.release()
     let (server, handle) = http.BoundServer.bind(http.ServerConfig { port, config: LIMITS })?
     defer handle.release()
     provide {
         Routes.Memory(own, kept, network, sender), http.Exchange.FromApp,
-        http.WorkerHandler.None, http.WorkerLane.None, http.SseHub.None, http.Ticker.None, http.PipeLane.None,
-    } { server.run()? }
+        Routes.Waiting(Waiting { kept: kept.share(), network: network.share(), sender: sender.share() }), http.WorkerLane.FromPool(pool),
+        http.SseHub.None, http.Ticker.None, http.PipeLane.None,
+    } {
+        scope {
+            let workers = fork { pool.run() }
+            defer workers.join_ok()
+            defer pool.close()
+            server.run()?
+        }
+    }
 }
 
 /// Whether somebody takes connections on this port within 5 seconds.
@@ -942,7 +981,7 @@ test "in a chain of three, the ends know each other after two rounds" {
 test "1000 services on one server: it stays available, and both pages say so" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
         while_serving("a", numbered(1000)) { a, own_a, _ =>
-            while_serving("b", numbered(1)) { b, _, url_b =>
+            while_serving("b", numbered(1)) { b, own_b, url_b =>
                 assert exchange.send(a, url_b, .None).outcome == .Ok { from: "b".repeat(32) }
                 let now = std.sys.Clock.now()
                 let seen = b.with_mutex { mut n => n.registry.view(now) }.servers[0]
@@ -951,15 +990,13 @@ test "1000 services on one server: it stays available, and both pages say so" {
                 assert count > 500 && count < 1000
 
                 // The own page has the whole list and the error.
-                let shown = web.servers(own_a.with_mutex { mut own => own.clone() })
+                let shown = web.alone(own_a.with_mutex { mut own => own.clone() })
                 assert (shown.servers[0].services ?? []).len() == 1000 && !shown.servers[0].truncated
                 assert shown.warnings == [web.too_many(1000 - count)]
                 assert shown.warnings[0].contains("too many services")
 
-                // The page of the other one shows it like this from #12 on.
-                let other = web.Servers { warnings: [], servers: [web.Server {
-                    name: seen.name.clone(), url: seen.url.clone(), is_self: false, truncated: seen.truncated, services: seen.services.clone(),
-                }] }
+                // The page of the other one says that its list is cut.
+                let other = b.with_mutex { mut n => web.servers(own_b.with_mutex { mut own => own.clone() }, n.registry, now) }
                 for design in web.designs() {
                     let choice = web.Choice { design }
                     assert design.page(shown, choice).into_str().contains("<p>${shown.warnings[0]}</p>")
@@ -984,6 +1021,10 @@ test "three dashboards in a chain know each other by themselves, and a change is
                         own_c.with_mutex { mut own => { own.lists.settled = .Some(numbered(2)) } }
                         let then: Vec<str> = ["server-a 1", "server-b 1", "server-c 2"]
                         assert soon_knows(a, then, 1000)? && soon_knows(b, then, 1000)?
+                        for port in [port_a, port_b] {
+                            let page = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/"))?.text()?
+                            assert page.contains(">server-c</a>") && page.contains("http://service-1001.example.lan")
+                        }
                         own_a.with_mutex { mut own => { own.lists.settled = .Some([]) } }
                         let last: Vec<str> = ["server-a 0", "server-b 1", "server-c 2"]
                         assert soon_knows(b, last, 1000)? && soon_knows(c, last, 1000)?
@@ -1066,7 +1107,7 @@ fn trickle(fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks } fails { std.sys
 
 @timeout(ms: 20000)
 test "a sender of one byte per second is cut off after 5 seconds" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
         while_serving("a", []) { _, _, url =>
             let fd = connect(std.num.parse_u64(url.split(":").get(2)?)?.to_u16())?
             defer std.sys.Net.close(move fd) ?? ()
@@ -1246,4 +1287,217 @@ test "the log says once that the addresses cannot be written" {
             assert [true for line in lines if line.contains("the addresses of other servers")].len() == 1
         }
     }
+}
+
+/// Sends the form of the page at `origin` to the dashboard on this port.
+fn send_form(port: u16, typed: str, origin: Option<str>) -> http.ClientResponse
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader }
+{
+    let body = "address="
+    std.url.encode_component(mut body, typed)
+    let request = http.ClientRequest.post("http://127.0.0.1:$port${web.PEERS}")
+        .with_text_body(body)
+        .with_header("Content-Type", "application/x-www-form-urlencoded")?
+    if origin is .Some(from) { request = request.with_header("Origin", from)? }
+    http.Client.execute(request)?
+}
+
+/// The same from the page of that dashboard itself, and the code of the answer.
+fn add(port: u16, typed: str) -> str needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let answer = send_form(port, typed, .Some("http://127.0.0.1:$port"))?
+    assert answer.status == 303 && answer.header("Cache-Control") == .Some("no-store")
+    let location = answer.header("Location") ?? ""
+    assert location.starts_with("/?add=")
+    location.strip_prefix("/?add=") ?? ""
+}
+
+fn add_and_keep(port: u16, typed: str, codes: view Shared<Mutex<Vec<str>>>) needs { http.Client } {
+    let code = add(port, typed) ?? "no answer"
+    codes.with_mutex { mut all => { all.push(code.clone()) } }
+}
+
+fn page_after(port: u16, code: str) -> str needs { http.Client } fails { http.ClientError } {
+    http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/?add=$code"))?.text()?
+}
+
+/// Something that gives this reply to everybody, and the code for its address.
+fn add_fake(port: u16, reply: str) -> (str, str)
+    needs { std.sys.Net, http.Client, std.tasks.Tasks } fails { std.sys.IoError, http.ClientError, http.InvalidHeader }
+{
+    let listener = exchange.listen_locally()?
+    defer std.sys.Net.close(move listener) ?? ()
+    let there = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let asked = Shared.new_mutex(0u64)
+    defer asked.release_mutex()
+    scope {
+        let playing = fork { exchange.fake(listener, reply, 0, asked) ?? () }
+        defer playing.cancel()
+        (there.clone(), add(port, there)?)
+    }
+}
+
+test "every code of the form, what it stores, and what the page says then" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } { provide { std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("state.json")?
+        let .Some(kept) = open_store(path) else { assert false; return }
+        defer kept.release()
+        while_serving("b", numbered(2)) { b, _, url_b =>
+            let port = unused_port()?
+            // Its address leads nowhere, as with a proxy that the test does not have.
+            let says = serving_own("a", "http://dash-a.example.lan", numbered(1))
+            while_storing(says, "a", port, kept) { a, _ =>
+                let refused = [
+                    ("", "invalid"), ("dash b", "invalid"), ("http://dash-b.example.lan/x", "invalid"), ("ftp://dash-b.example.lan", "invalid"),
+                    ("*.example.lan", "invalid"), ("https://dash-b.example.lan", "https"), ("127.0.0.1:${unused_port()?}", "unreachable"),
+                    // Our own address, by its name and by another way to it.
+                    ("DASH-A.example.lan:80", "self"), ("127.0.0.1:$port", "self"),
+                ]
+                for (typed, code) in refused { assert add(port, typed)? == code }
+                assert add_fake(port, "HTTP/1.1 301 Moved Permanently\r\nLocation: https://dash-b.example.lan/\r\nContent-Length: 0\r\n\r\n")?.1 == "redirect"
+                assert add_fake(port, "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n")?.1 == "incompatible"
+                assert add_fake(port, "HTTP/1.1 200 OK\r\nContent-Length: 19\r\n\r\n<html>Log in</html>")?.1 == "not-a-dashboard"
+                assert kept.state().manual.is_empty() && known_to(a) == ["server-a 1"]
+
+                // Twice is not an error, and there is one address then.
+                for _ in 0..2 { assert add(port, " ${url_b.replace("http://", "HTTP://")}/ ")? == "added" }
+                assert kept.state().manual == [url_b.clone()]
+                assert std.sys.Fs.read_text(path)?.contains("\"manual\":[\"$url_b\"]")
+                assert known_to(a) == ["server-a 1", "server-b 2"] && known_to(b) == ["server-a 1", "server-b 2"]
+                for one in web.addings() {
+                    let html = page_after(port, one.code())?
+                    assert html.contains(one.text()) && html.contains("server-b")
+                }
+                // A prepared link cannot put words on the page.
+                for bad in ["hunter2", "%3Cb%3Ehunter2", "added%20hunter2"] {
+                    let html = page_after(port, bad)?
+                    assert !html.contains("hunter2") && !html.contains("id=\"added\"")
+                }
+                // Looking at the page again sends nothing.
+                assert kept.state().manual.len() == 1
+            }?
+        }?
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.split("added http://").len() == 2 && !log.contains("cannot be written") && !log.contains("dash-a")
+    } }
+}
+
+test "a dashboard without a list of its own is added, and the page says why its services are missing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        let port = unused_port()?
+        let kept = store.in_memory(false)
+        defer kept.release()
+        while_storing(serving_own("a", "http://dash-a.example.lan", numbered(1)), "a", port, kept) { a, _ =>
+            // Docker has not answered there yet (spec §4.1), but it knows a third server.
+            let message = "{\"protocol\":1,\"from\":\"${"b".repeat(32)}\",\"servers\":[${entry_of("c", "http://dash-c.example.lan", 1)}]}"
+            let (there, code) = add_fake(port, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${message.len()}\r\n\r\n$message")?
+            assert code == "added" && kept.state().manual == ["http://$there"]
+            assert known_to(a).len() == 2
+            let html = page_after(port, code)?
+            assert html.contains("dash-c.example.lan") && !html.contains("b".repeat(32))
+            assert html.contains("If its services are missing here, they appear as soon as")
+        }?
+    }
+}
+
+test "an answer from ourselves without an entry is not ready, and nothing is stored" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        let port = unused_port()?
+        let kept = store.in_memory(false)
+        defer kept.release()
+        let says = web.Own { url: "http://dash-a.example.lan", ..own_without_list() }
+        while_storing(says, "a", port, kept) { _, _ =>
+            assert add(port, "127.0.0.1:$port")? == "not-ready"
+            assert kept.state().manual.is_empty()
+        }?
+    }
+}
+
+test "an address is added also when the file cannot be written, and the page warns" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } { provide { std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("state.json")?
+        let .Some(kept) = open_store(path) else { assert false; return }
+        defer kept.release()
+        // Nothing can be renamed over a directory.
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        while_serving("b", numbered(1)) { _, _, url_b =>
+            let port = unused_port()?
+            while_storing(serving_own("a", "http://dash-a.example.lan", []), "a", port, kept) { _, _ =>
+                assert add(port, url_b)? == "added"
+                assert kept.state().manual == [url_b.clone()]
+                assert page_after(port, "added")?.contains(web.UNSAVED)
+            }?
+        }?
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("because the file cannot be written")
+    } }
+}
+
+test "a form on a page from somewhere else adds nothing and asks nobody" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } {
+        while_serving("b", numbered(1)) { b, _, url_b =>
+            let port = unused_port()?
+            let kept = store.in_memory(false)
+            defer kept.release()
+            while_storing(serving_own("a", "http://dash-a.example.lan", []), "a", port, kept) { _, _ =>
+                let origins: Vec<Option<str>> = [
+                    .None, .Some("null"), .Some("http://evil.example.com"), .Some("http://127.0.0.1"), .Some("http://dash-a.example.lan"),
+                ]
+                for origin in origins {
+                    let answer = send_form(port, url_b, origin)?
+                    assert answer.status == 403 && answer.header("Location") == .None
+                    assert answer.header("X-Content-Type-Options") == .Some("nosniff")
+                }
+                assert kept.state().manual.is_empty() && known_to(b) == ["server-b 1"]
+                // A link is not a form.
+                assert http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/peers?address=$url_b"))?.status == 405
+            }?
+        }?
+    }
+}
+
+/// Opens the page again and again for so long, and says how many milliseconds the slowest one took.
+fn slowest_page(port: u16, for_ms: u64) -> u64
+    needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { http.ClientError, std.tasks.Cancelled }
+{
+    let slowest = 0u64
+    let all = std.time.Timer.start()
+    while all.elapsed_ms() < for_ms {
+        std.tasks.sleep(std.time.millis(50))?
+        let timer = std.time.Timer.start()
+        let page = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/"))?
+        slowest = std.num.max(slowest, if page.status == 200 { timer.elapsed_ms() } else { for_ms })
+    }
+    slowest
+}
+
+@timeout(ms: 20000)
+test "while the form waits for an address that never answers, the page is fast" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(PLAIN_HTTP) } { provide { std.sys.Stdio.Capture } {
+        // The system takes the connections, and nobody ever reads them.
+        let silent = exchange.listen_locally()?
+        defer std.sys.Net.close(move silent) ?? ()
+        let there = "127.0.0.1:${std.sys.Net.local_port(silent)?}"
+        let port = unused_port()?
+        let kept = store.in_memory(false)
+        defer kept.release()
+        while_storing(serving_own("a", "http://dash-a.example.lan", numbered(20)), "a", port, kept) { _, _ =>
+            let waited = std.time.Timer.start()
+            let codes = Shared.new_mutex<Vec<str>>([])
+            defer codes.release_mutex()
+            scope {
+                let one = fork { add_and_keep(port, there, codes) }
+                defer one.join_ok()
+                let another = fork { add_and_keep(port, there, codes) }
+                defer another.join_ok()
+                assert slowest_page(port, 4500)? < 50
+            }
+            assert codes.with_mutex { mut all => all.clone() } == ["unreachable", "unreachable"]
+            assert waited.elapsed_ms() >= 4900 && waited.elapsed_ms() < 7000
+            assert kept.state().manual.is_empty()
+        }?
+    } }
 }

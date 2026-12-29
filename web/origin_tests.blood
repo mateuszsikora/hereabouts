@@ -1,0 +1,46 @@
+namespace hereabouts.web
+
+test "only a page of the same host and port may send the form" {
+    let cases = [
+        // The origin, the host, and whether the form is ours.
+        ("http://dash.example.lan", "dash.example.lan", true),
+        ("https://dash.example.lan", "dash.example.lan", true),
+        ("HTTP://Dash.example.lan", "dash.Example.LAN", true),
+        ("http://192.0.2.10:8080", "192.0.2.10:8080", true),
+        ("http://[2001:db8::80]:8080", "[2001:db8::80]:8080", true),
+        ("http://[2001:db8::80]", "[2001:db8::80]", true),
+        // A default port on either side is none.
+        ("http://dash.example.lan:80", "dash.example.lan", true),
+        ("https://dash.example.lan:443", "dash.example.lan", true),
+        ("http://dash.example.lan", "dash.example.lan:80", true),
+        ("https://dash.example.lan", "dash.example.lan:443", true),
+        ("https://dash.example.lan", "dash.example.lan:80", true),
+        // Another host, and one that only looks like ours.
+        ("http://evil.example.com", "dash.example.lan", false),
+        ("http://dash.example.lan.evil.example.com", "dash.example.lan", false),
+        ("http://evil-dash.example.lan", "dash.example.lan", false),
+        ("http://example.lan", "dash.example.lan", false),
+        ("http://dash.example.lan@evil.example.com", "dash.example.lan", false),
+        ("http://evil.example.com/dash.example.lan", "dash.example.lan", false),
+        // Another port.
+        ("http://dash.example.lan:8080", "dash.example.lan", false),
+        ("http://dash.example.lan", "dash.example.lan:8080", false),
+        ("http://dash.example.lan:8443", "dash.example.lan:443", false),
+        // No origin of a web page.
+        ("null", "dash.example.lan", false),
+        ("null", "null", false),
+        ("", "dash.example.lan", false),
+        ("", "", false),
+        ("http://", "", false),
+        ("http://:80", ":80", false),
+        ("dash.example.lan", "dash.example.lan", false),
+        ("file://dash.example.lan", "dash.example.lan", false),
+        ("http://dash.example.lan http://evil.example.com", "dash.example.lan", false),
+    ]
+    for (origin, host, expected) in cases {
+        assert is_same_origin(.Some(origin.clone()), .Some(host.clone())) == expected
+    }
+    assert !is_same_origin(.None, .Some("dash.example.lan"))
+    assert !is_same_origin(.Some("http://dash.example.lan"), .None)
+    assert !is_same_origin(.None, .None)
+}

@@ -1,11 +1,11 @@
 /// The answers of the page's routes, with their headers (spec §7.3).
 namespace hereabouts.web
 
-/// Only our own files, and nobody may put the page in a frame. The form of #12 is ours too.
+/// Only our own files, and nobody may put the page in a frame. Both forms are ours too.
 const POLICY: str = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
-fn page_response(shown: Servers, chosen: Choice) -> http.Response {
-    protected(http.Response.html(200, chosen.design.page(shown, chosen)))
+fn page_response(shown: Servers, chosen: Choice, added: Option<Adding>) -> http.Response {
+    protected(http.Response.html(200, chosen.design.page(shown, chosen, added)))
 }
 
 fn servers_response(shown: Servers) -> http.Response { protected(http.Response.json(200, shown)) }
@@ -31,6 +31,16 @@ fn settings_response(chosen: Choice) -> http.Response {
     let answer = protected(http.Response.empty(303)).with_header("Location", "/")
     answer = answer.with_added_header("Set-Cookie", cookie(DESIGN_COOKIE, chosen.design.id()))
     answer.with_added_header("Set-Cookie", cookie(THEME_COOKIE, chosen.theme.id()))
+}
+
+/// Goes back to the page, so that a reload does not send the form again.
+fn adding_response(adding: Adding) -> http.Response {
+    protected(http.Response.empty(303)).with_header("Location", "/?add=${adding.code()}")
+}
+
+/// A form that did not come from our own page (spec §7.6).
+fn foreign_form_response() -> http.Response {
+    protected(http.Response.text(403, "An address can only be added on the page of this dashboard itself. If you did that, something in front of the dashboard removes or changes the Origin or Host header of the request, for example with Referrer-Policy: no-referrer.\n"))
 }
 
 /// For a year. Only we read it, and only the server does.

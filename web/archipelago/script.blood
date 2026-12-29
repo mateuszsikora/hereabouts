@@ -58,18 +58,23 @@ function replace(place, children) {
   if (next.isEqualNode(place)) return;
   const active = document.activeElement;
   const focused = place.contains(active) ? active.getAttribute("href") : null;
+  const idOf = (section) => section.getAttribute("data-id");
+  const server = Array.from(place.children).filter((section) => section.contains(active)).map(idOf)[0];
   place.replaceChildren(...children);
   if (focused === null) return;
-  const links = Array.from(place.querySelectorAll("a"));
+  // Two servers can have the same link, so the one that had the focus comes first.
+  const same = Array.from(place.children).filter((section) => idOf(section) === server);
+  const links = [...same, place].flatMap((part) => Array.from(part.querySelectorAll("a")));
   const again = links.find((link) => link.getAttribute("href") === focused);
   if (again) again.focus({ preventScroll: true });
 }
 
 function serverElement(server) {
   const heading = element("h2", {}, isLink(server.url) ? element("a", { href: server.url }, server.name) : server.name);
+  if (server.distinction) heading.append(" ", element("small", {}, server.distinction));
   const note = noteOf(server);
   if (note) heading.append(" ", element("span", {}, note));
-  const section = element("section", { "data-status": server.status, "data-self": server.self === true }, heading);
+  const section = element("section", { "data-id": server.id, "data-status": server.status, "data-self": server.self === true }, heading);
   if (server.services) section.append(servicesElement(server.services));
   if (server.truncated) section.append(element("p", {}, TRUNCATED));
   return section;

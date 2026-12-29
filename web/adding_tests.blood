@@ -1,0 +1,52 @@
+namespace hereabouts.web
+
+test "every code is found by its name, and every other word is nothing" {
+    for one in addings() {
+        assert adding_named(one.code()) == .Some(one)
+        assert !one.text().is_empty()
+    }
+    assert [one.code() for one in addings()]
+        == ["added", "self", "invalid", "https", "not-a-dashboard", "unreachable", "redirect", "incompatible", "not-ready"]
+    for word in ["", "Added", "added ", "<b>added</b>", "Your password is wrong"] { assert adding_named(word) == .None }
+}
+
+test "every outcome has its code" {
+    let cases: Vec<(hereabouts.exchange.Outcome, hereabouts.exchange.Writer, Adding)> = [
+        (.Ok { from: "b" }, .Other, .Added),
+        (.Ok { from: "a" }, .Ourselves, .Ourselves),
+        (.Ok { from: "a" }, .Unclear, .NotReady),
+        (.RedirectsToHttps, .Other, .Redirect),
+        (.IncompatibleVersion, .Other, .Incompatible),
+        (.NotADashboard, .Other, .NotADashboard),
+        (.Unreachable { reason: "no connection" }, .Other, .Unreachable),
+    ]
+    for (outcome, writer, expected) in cases { assert adding_of(outcome, writer) == expected }
+}
+
+test "the texts say what to do" {
+    let cases: Vec<(Adding, str)> = [
+        (.Invalid, "looks like this: dash.example.lan"), (.Https, "http://"), (.Redirect, "HTTPS_METHOD=noredirect"),
+        (.Unreachable, "over there instead"), (.NotReady, "Try again in a moment"), (.Added, "as soon as it has read them from Docker"),
+    ]
+    for (adding, part) in cases { assert adding.text().contains(part) }
+}
+
+test "the example is an address" {
+    for text in [Adding.Invalid.text(), adding_form().as_str().to_owned()] {
+        assert text.contains("dash.example.lan")
+    }
+    assert hereabouts.address.canonical("dash.example.lan")? == "http://dash.example.lan"
+}
+
+test "every design has the form, and the message only after it was sent" {
+    let shown = alone(own(.Some([gallery()]), false))
+    for design in designs() {
+        let quiet = design.page(shown, Choice { design }).into_str()
+        assert quiet.contains("<form id=\"add\" action=\"$PEERS\" method=\"post\"") && quiet.contains("name=\"address\"")
+        assert !quiet.contains("id=\"added\"")
+        for one in addings() {
+            let html = design.page(shown, Choice { design }, .Some(one)).into_str()
+            assert html.contains("<p id=\"added\" role=\"status\" data-code=\"${one.code()}\">${one.text()}</p>")
+        }
+    }
+}

@@ -1,0 +1,126 @@
+/// Adding the address of another dashboard (spec §7.5): the form, what comes of it, and the text about
+/// that. All but `add_address` are pure functions.
+namespace hereabouts.web
+
+/// Where the form goes.
+const PEERS: str = "/peers"
+
+/// So many bytes a form may have. An address is much shorter.
+const MAX_FORM_BYTES: u64 = 8 * 1024
+
+/// What came of a typed address. Only `Added` stores it.
+@derive(Copy, Eq, Show)
+enum Adding { Added, Ourselves, Invalid, Https, NotADashboard, Unreachable, Redirect, Incompatible, NotReady }
+
+fn addings() -> Vec<Adding> {
+    [.Added, .Ourselves, .Invalid, .Https, .NotADashboard, .Unreachable, .Redirect, .Incompatible, .NotReady]
+}
+
+/// Stands in the address of the page after the form was sent.
+fn Adding.code(adding: Adding) -> str {
+    match adding {
+        .Added => "added",
+        .Ourselves => "self",
+        .Invalid => "invalid",
+        .Https => "https",
+        .NotADashboard => "not-a-dashboard",
+        .Unreachable => "unreachable",
+        .Redirect => "redirect",
+        .Incompatible => "incompatible",
+        .NotReady => "not-ready",
+    }
+}
+
+fn Adding.text(adding: Adding) -> str {
+    match adding {
+        .Added => "Added. From now on this dashboard exchanges lists with that one. If its services are missing here, they appear as soon as it has read them from Docker.",
+        .Ourselves => "This is the dashboard you are looking at. Nothing was added.",
+        .Invalid => "This is not the address of a dashboard. An address looks like this: dash.example.lan",
+        .Https => "Dashboards talk to each other over http://, not https://. Add the address with http:// in front.",
+        .NotADashboard => "Something answers there, but it is not hereabouts. Nothing was added.",
+        .Unreachable => "No connection to that address, so it was not added. If that server can reach this one, add the address of this dashboard over there instead.",
+        .Redirect => "That address redirects to https, but dashboards talk over http. Set HTTPS_METHOD=noredirect on the container of that dashboard and add it again.",
+        .Incompatible => "That dashboard has a version that this one does not understand. Use the same version on both and add it again.",
+        .NotReady => "The dashboard there is not ready, for example because it has not read its services from Docker yet. Nothing was added. Try again in a moment.",
+    }
+}
+
+/// Unknown words are nothing, so that a prepared link cannot put words on the page.
+fn adding_named(code: str) -> Option<Adding> {
+    for one in addings() { if one.code() == code { return .Some(one) } }
+    .None
+}
+
+/// What the address of the page says about the form.
+fn adding_sent(request: http.Request) -> Option<Adding> {
+    adding_named((try std.url.query_param(std.text.from_utf8_lossy(request.query()), "add")).ok()?)
+}
+
+/// What a typed text that is no address becomes.
+fn adding_of_bad(e: hereabouts.address.BadAddress) -> Adding {
+    match e { .Https => .Https, _ => .Invalid }
+}
+
+/// What the outcome of the request to the typed address becomes. `writer` is who answered.
+fn adding_of(outcome: hereabouts.exchange.Outcome, writer: hereabouts.exchange.Writer) -> Adding {
+    match outcome {
+        .Ok { .. } => match writer { .Other => .Added, .Ourselves => .Ourselves, .Unclear => .NotReady },
+        .RedirectsToHttps => .Redirect,
+        .IncompatibleVersion => .Incompatible,
+        .NotADashboard => .NotADashboard,
+        .Unreachable { .. } => .Unreachable,
+    }
+}
+
+/// The form, the same in every design, which only gives it a place and a style. It works without
+/// JavaScript, and a refresh does not touch it. The example is short, so that a phone shows all of it.
+fn adding_form() -> html.Html {
+    html"""
+        <form id="add" action="/peers" method="post" autocomplete="off">
+        <label for="address">Add another dashboard</label>
+        <input id="address" name="address" type="text" inputmode="url" autocapitalize="none" spellcheck="false" required placeholder="dash.example.lan">
+        <button>Add</button>
+        </form>
+        """
+}
+
+/// What came of the form. A design puts it at the top, above everything that grows with the number of
+/// servers, because the page starts there after the form was sent.
+fn adding_html(sent: Option<Adding>) -> html.Html {
+    let .Some(adding) = sent else { return html"" }
+    let code = adding.code()
+    let text = adding.text()
+    html"<p id=\"added\" role=\"status\" data-code=\"$code\">$text</p>"
+}
+
+/// Answers `POST /peers`. It waits for the other dashboard, and for the disk, so it must not run on
+/// the poll loop (PLAN §4.1).
+fn add_address(
+    request: http.Request,
+    kept: view hereabouts.store.Store,
+    network: view Shared<Mutex<hereabouts.exchange.Network>>,
+    sender: view hereabouts.exchange.Sender,
+) -> http.Response
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+{
+    if !is_same_origin(request.header("Origin"), request.header("Host")) { return foreign_form_response() }
+    let fields = http.Form.parse(std.text.from_utf8_lossy(request.body_bytes()))
+    let url = hereabouts.address.canonical(http.Form.get_cloned(fields, "address") ?? "") catch {
+        e => return adding_response(adding_of_bad(e)),
+    }
+    // Nothing is ever sent to our own address (spec §5.2), so it needs no question.
+    if network.with_mutex({ mut n => n.registry.own_url == url }) { return adding_response(.Ourselves) }
+    let sent = hereabouts.exchange.send_and_tell(network, sender, url, .None)
+    let adding = adding_of(sent.outcome, sent.writer)
+    if adding == .Added {
+        try {
+            if kept.add_manual(url)? { std.sys.Stdio.eprintln("added $url") }
+        } catch {
+            // It is in memory, and the page has the warning about the file.
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("added $url, but it will be missing after a restart, because the file cannot be written: ${kind.message()}. Solve that and add it again")
+            },
+        }
+    }
+    adding_response(adding)
+}

@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of this one server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS` and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows, because the page shows only this server before #12. Nothing adds a manual address before #12. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, and [running.md](running.md) says how to start it. Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -20,7 +20,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Merging and availability | #9 | exists |
 | Exchange over HTTP, `debug` | #10 | exists |
 | When and where to send | #11 | exists |
-| Page of all servers, adding an address | #12 | planned |
+| Page of all servers, adding an address | #12 | exists |
 | Scenarios with containers | #13 | planned |
 | README and quick start | #14 | planned |
 | Published images | #15 | planned |
@@ -28,8 +28,6 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
 | Highlands with search, station filters and stale and offline notices for test data | none | exists |
 | Design Archipelago with its map, settings for theme and design | none | exists |
-
-The page and the map can already show many servers, also stale, dead and truncated ones, but the data has only this one until #12.
 
 ## 2. Technology
 
@@ -50,7 +48,7 @@ The page and the map can already show many servers, also stale, dead and truncat
 
 ### 3.1 Files of the program
 
-The files of #3 to #11 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #12 and #17 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
@@ -63,13 +61,12 @@ The files of #3 to #11 and #17 exist, the rest is planned. A directory is create
 | `docker/` | `client` asks Docker, `parse` turns JSON into containers, `services` turns containers into services; `testdata/` has recorded answers and `record.sh`, which records them again | #4 |
 | `docker/multiports` | turns the YAML or JSON of `VIRTUAL_HOST_MULTIPORTS` into hosts and paths, with Blood's `yaml`; it resolves aliases and `<<`, moves lines that only YAML 1.2 refuses, and limits size, depth and work | #17 |
 | `docker/events`, `docker/settle` | `events` turns the event stream into news for the task in `main` and has the times for reading and reconnecting; `settle` has the current and the settled list | #7 |
-| `web/` | what all designs share: `servers` is the data behind the page and `GET /api/v1/servers`, `text` what every design says and links to, `designs` the list of designs and the choice of the visitor, `settings` its form and script, `responses` the headers; `main_tests` covers the routes and headers; `testdata/` has the answer of the API that the tests of a design use; later also `POST /peers` | #5, #12 |
+| `web/` | what all designs share: `servers` makes the data behind the page and `GET /api/v1/servers` from what is known about the network, `adding` has the form for an address, `POST /peers` and what comes of it, `origin` the check that protects it, `text` what every design says and links to, `designs` the list of designs and the choice of the visitor, `settings` its form and script, `responses` the headers; `main_tests` covers the routes and headers; `testdata/` has the answer of the API that the tests of a design use | #5, #12 |
 | `web/archipelago/` | one design: `page` is its HTML and the list of its files, `style`, `script`, `map` and `font` are those files; `script_tests.mjs` covers the scripts; `testdata/` has the HTML that `page` and `script` must both build | none |
 | `web/highlands/` | the landscape, services, filters and settings layout, with its own script tests and expected HTML for the shared test data | none |
 | `store/` | `state` is what is kept and its JSON, `file` has it in memory and on disk, with the checks at start | #8 |
 | `control/` | `server` is the Unix socket with its routes, `forget` both sides of that subcommand; `debug` the report and the side that asks for it; `control_tests` covers all | #8, #10 |
 | `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |
-| `blood-lint.json` | allows public functions that only tests call, because nothing uses `Registry.view` and `Store.add_manual` yet; #12 removes it | #9 |
 | `exchange/wire`, `exchange/network`, `exchange/server`, `exchange/client` | `wire` reads and writes messages and chooses what fits into one; `network` is the value behind the lock: the registry, the turn of every receiver and the last outcome of every address; `server` is the endpoint; `client` sends to one address, merges the answer and names the outcome | #10 |
 | `exchange/schedule`, `exchange/targets`, `exchange/sender` | `schedule` says when to send, and `targets` makes one list of addresses per server; `sender` takes the events, wakes the task in `main` and sends one round. `sender_tests` also has a network of several servers in simulated time | #11 |
 | `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, and `state-test.sh`, which tests the file, the subcommands and one message in containers. The tests of the instruction check are in `scripts/tests/` | #6, #8 |
@@ -83,10 +80,10 @@ These exist: `docs/`, `scripts/` with its tests, `.githooks/`, `.github/` with t
 
 ### 4.1 Server and tasks
 
-This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and all tasks exist; no route uses the pool yet.
+This is the shape that worked in the trial of #1. The program has had it since #3, so that later issues only add routes and tasks. The server, the signals, the worker pool and all tasks exist.
 
 - `http.BoundServer.run_on_signals` runs one poll loop. The fast routes, such as `/` and `/api/v1/exchange`, are answered on it from memory. They are an `http.App` layer, which `http.Exchange.FromApp` turns into the `http.Exchange` that the server needs; `http.Call.Loopback` tests an `http.App` without a socket.
-- A route that waits, such as `POST /peers`, has `http.BodyPlan.Worker` and runs in an `http.WorkerPool`, through `http.WorkerLane.FromPool`.
+- A route that waits, so far only `POST /peers`, has `http.BodyPlan.Worker` and runs in an `http.WorkerPool`, through `http.WorkerLane.FromPool`. Its layer, `Routes.Waiting` in `main`, owns handles to the shared values, because Blood does not let a layer that several workers use at once borrow them. At most four forms run at the same time, the next ones wait for those, and above 64 the answer is `503`.
 - `/api/v1/exchange` stays off the pool, so that waiting handlers cannot starve it.
 - Background work is `fork`ed in the same `scope`: following Docker, storing a new ID and learned addresses, sending, and the control socket as a second server. That one has a poll loop of its own, so `forget` may wait there for the disk without delaying the page.
 - One task sends. Everything that is a reason to send is kept in one value behind a lock, `exchange.Sender`, and a channel with room for one wakes the task. So a handler never waits, and no event gets lost when the channel is full. The task asks for the next round only after the last one is over.
@@ -98,7 +95,7 @@ This is the shape that worked in the trial of #1. The program has had it since #
 
 ### 4.2 Pure modules
 
-Everything that decides something is a function of its parameters, without network, disk or clock: `docker/multiports`, `docker/services`, `docker/settle`, `address`, `config`, `store/state`, `exchange/entry`, `exchange/registry`, `exchange/wire`, `exchange/network`, `exchange/schedule`, `exchange/targets`. Time is always a parameter. That is why their tests do not wait.
+Everything that decides something is a function of its parameters, without network, disk or clock: `docker/multiports`, `docker/services`, `docker/settle`, `address`, `config`, `store/state`, `exchange/entry`, `exchange/registry`, `exchange/wire`, `exchange/network`, `exchange/schedule`, `exchange/targets`, `web/servers`, `web/origin`, and `web/adding` except for `add_address`. Time is always a parameter. That is why their tests do not wait, and why the demo (#30) can use them without a clock and a network.
 
 ### 4.3 State and clocks
 

@@ -7,36 +7,41 @@ struct Sender {
     priv schedule: Shared<Mutex<Schedule>>,
     /// Wakes whoever sends. It has room for one, because what happened is in `schedule`: nothing gets
     /// lost when it is full.
-    priv wake: std.sync.Channel<()>,
+    priv wake: Shared<std.sync.Channel<()>>,
 }
 
 fn Sender.new(now: u64) -> Sender {
-    Sender { schedule: Shared.new_mutex(Schedule.new(now)), wake: std.sync.Channel.new<()>(1) }
+    Sender { schedule: Shared.new_mutex(Schedule.new(now)), wake: Shared.new(std.sync.Channel.new<()>(1)) }
 }
+
+/// One more handle to the same sender, which has to be released too.
+fn Sender.share(s: Sender) -> Sender { Sender { schedule: s.schedule.share(), wake: s.wake.share() } }
 
 fn Sender.release(move s: Sender) {
     let Sender { schedule, wake } = move s
     schedule.release_mutex()
-    std.sync.Channel.release(move wake)
+    wake.release_with { move channel => std.sync.Channel.release(move channel) }
 }
 
 /// Our own entry says something else than before.
 fn Sender.own_changed(s: Sender) {
     s.schedule.with_mutex { mut schedule => schedule.own_changed() }
-    let _ = s.wake.try_send(())
+    s.wake_up()
 }
 
 /// The entries of a message were merged. Whether that is news is for `Schedule.merged` to say.
 fn Sender.merged(s: Sender, applied: Applied) {
     s.schedule.with_mutex { mut schedule => schedule.merged(applied) }
-    let _ = s.wake.try_send(())
+    s.wake_up()
 }
 
 fn Sender.page_opened(s: Sender) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     s.schedule.with_mutex { mut schedule => schedule.page_opened(now) }
-    let _ = s.wake.try_send(())
+    s.wake_up()
 }
+
+priv fn Sender.wake_up(s: Sender) { s.wake.with { channel => { let _ = channel.try_send(()) } } }
 
 /// Waits until there is something to send.
 fn Sender.next_round(s: Sender) -> Round needs { std.sys.Clock } fails { std.tasks.Cancelled } {
@@ -48,7 +53,8 @@ fn Sender.next_round(s: Sender) -> Round needs { std.sys.Clock } fails { std.tas
         } }
         if round is .Some(one) { return one }
         // Nobody closes the channel, so this is how a cancel shows.
-        if s.wake.recv_timeout(wait_ns) is .Err(.Closed) { break }
+        let is_over = s.wake.with { channel => channel.recv_timeout(wait_ns) is .Err(.Closed) }
+        if is_over { break }
     }
     fail std.tasks.Cancelled {}
 }
@@ -75,17 +81,26 @@ priv fn send_to(network: view Shared<Mutex<Network>>, sender: view Sender, targe
     needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     for url in target.urls {
-        let sent = send(network, url, target.expected)
-        // The program ends, and that says nothing about the address.
-        if std.tasks.scope_cancelled() { return }
-        sender.merged(sent.applied)
-        if sent.is_new {
-            let line = if sent.outcome is .Ok { .. } { "exchanges lists with $url" } else { "cannot send to $url: ${sent.outcome.text()}" }
-            std.sys.Stdio.eprintln(line)
-        }
-        if sent.outcome is .Ok { from } && sent.newly_left_out > 0 {
-            std.sys.Stdio.eprintln(left_out_text(sent.newly_left_out, from))
-        }
-        if target.is_reached(sent) { return }
+        let sent = send_and_tell(network, sender, url, target.expected)
+        if std.tasks.scope_cancelled() || target.is_reached(sent) { return }
     }
+}
+
+/// Exchanges lists with one address, passes on what is new, and logs an outcome that is another one than
+/// the last time. The form uses this too (spec §7.5).
+fn send_and_tell(network: view Shared<Mutex<Network>>, sender: view Sender, url: str, receiver: Option<str>) -> Sent
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let sent = send(network, url, receiver)
+    // The program ends, and that says nothing about the address.
+    if std.tasks.scope_cancelled() { return sent }
+    sender.merged(sent.applied)
+    if sent.is_new {
+        let line = if sent.outcome is .Ok { .. } { "exchanges lists with $url" } else { "cannot send to $url: ${sent.outcome.text()}" }
+        std.sys.Stdio.eprintln(line)
+    }
+    if sent.outcome is .Ok { from } && sent.newly_left_out > 0 {
+        std.sys.Stdio.eprintln(left_out_text(sent.newly_left_out, from))
+    }
+    sent
 }

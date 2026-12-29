@@ -4,12 +4,14 @@
 /// Names and addresses are hostile. `html"..."` escapes what stands in `$`.
 namespace hereabouts.web.highlands
 
-fn page(shown: hereabouts.web.Servers, chosen: hereabouts.web.Choice) -> html.Html {
+fn page(shown: hereabouts.web.Servers, chosen: hereabouts.web.Choice, added: Option<hereabouts.web.Adding> = .None) -> html.Html {
     let art = landscape()
     let theme = chosen.theme.id()
     let settings = hereabouts.web.settings_html(chosen)
+    let message = hereabouts.web.adding_html(added)
     let warnings = warnings_html(shown)
     let servers = servers_html(shown)
+    let form = hereabouts.web.adding_form()
     html"""
         <!DOCTYPE html>
         <html lang="en" data-theme="$theme">
@@ -32,6 +34,7 @@ fn page(shown: hereabouts.web.Servers, chosen: hereabouts.web.Choice) -> html.Ht
             $settings
           </div>
         </header>
+        $message
         <div class="sky">
           <div class="sun"></div>
           $art
@@ -50,6 +53,7 @@ fn page(shown: hereabouts.web.Servers, chosen: hereabouts.web.Choice) -> html.Ht
         </div>
         <main id="servers">$servers</main>
         <p id="empty" role="status" hidden>No matching services. Try another name or address.</p>
+        $form
         </div>
         </body>
         </html>
@@ -72,6 +76,10 @@ priv fn server_html(server: hereabouts.web.Server) -> html.Html {
     }
     let text = hereabouts.web.note(server)
     let note = if text.is_empty() { html"" } else { html" <span>$text</span>" }
+    let same_name = match server.distinction {
+        .Some(text) => html" <small>$text</small>",
+        .None => html"",
+    }
     let services = match server.services {
         .None => html"",
         .Some(list) if list.is_empty() => html"<p>${hereabouts.web.NO_SERVICES}</p>",
@@ -82,9 +90,10 @@ priv fn server_html(server: hereabouts.web.Server) -> html.Html {
         },
     }
     let cut = if server.truncated { html"<p>${hereabouts.web.TRUNCATED}</p>" } else { html"" }
+    let id = server.id.clone()
     let status = server.status.clone()
     let own = if server.is_self { "true" } else { "false" }
-    html"<section data-status=\"$status\" data-self=\"$own\"><h2>$heading$note</h2>$services$cut</section>"
+    html"<section data-id=\"$id\" data-status=\"$status\" data-self=\"$own\"><h2>$heading$same_name$note</h2>$services$cut</section>"
 }
 
 priv fn service_html(service: hereabouts.docker.Service) -> html.Html {

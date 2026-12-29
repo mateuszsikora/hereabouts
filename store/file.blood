@@ -111,6 +111,9 @@ fn Store.release(move s: Store) {
     file.release_mutex()
 }
 
+/// One more handle to the same store, which has to be released too.
+fn Store.share(s: Store) -> Store { Store { memory: s.memory.share(), file: s.file.share() } }
+
 /// A copy of what is known now.
 fn Store.state(s: Store) -> State { s.memory.with_mutex { mut now => now.state.clone() } }
 
