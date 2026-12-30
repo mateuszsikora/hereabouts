@@ -41,7 +41,10 @@ done
 
 address="$(docker port "$container" 8080/tcp | head -n 1)"
 [[ $(curl -fsS --max-time 5 "http://$address/healthz") == ok ]] || failed "/healthz does not answer ok"
-curl -fsS --max-time 5 "http://$address/" | grep -q '<title>hereabouts</title>' || failed "there is no page"
+# Not `curl | grep -q`: grep ends at the first match, curl may then fail to write the rest, and with
+# `pipefail` a page that is there counts as missing.
+page="$(curl -fsS --max-time 5 "http://$address/")" || failed "/ does not answer"
+[[ $page == *'<title>hereabouts</title>'* ]] || failed "there is no page"
 
 SECONDS=0
 docker stop -t 10 "$container" >/dev/null
