@@ -5,6 +5,8 @@ description: Commit, push and open or update a pull request in the hereabouts re
 
 # Create a pull request
 
+Not for a release: the workflow "Prepare release" opens that pull request (`CONTRIBUTING.md`, "Releases"). An introduction for that release goes into its branch as a commit of its own, without `Closes` or `Refs`.
+
 Takes no arguments. The conventions are in `CONTRIBUTING.md`, the rules in `AGENTS.md`; read both first. They win over your own habits and over this file.
 
 Everything that goes to GitHub is in English and is public for good. When a step fails, stop and say so instead of working around it. Never use `--no-verify`.
@@ -51,9 +53,9 @@ Stage new files by name first, because `check-refs.py` reads only what Git track
 | Changed | Run |
 |---|---|
 | anything | `python3 scripts/check-refs.py` and `scripts/check-private.sh` |
-| `scripts/`, `.githooks/`, `image/check-instructions.sh` | `python3 -m unittest discover -s scripts/tests` |
+| `scripts/`, `.githooks/`, `image/check-instructions.sh`, `docker/testdata/record.sh` | `python3 -m unittest discover -s scripts/tests` |
 | `image/`, the toolchain, a package | the targets `check` and `old` of `image/Dockerfile`, for both architectures (PLAN §5.1) |
-| `image/publish.sh` | `image/publish-test.sh`; without Docker on Linux, the command in `CONTRIBUTING.md` |
+| `image/publish.sh`, `image/move-tags.sh` | `image/publish-test.sh`; without Docker on Linux, the command in `CONTRIBUTING.md` |
 | the program or `demo/` | `blood check`, `blood lint`, `blood test` |
 | `web/` | the same, and `node --test web/*_tests.mjs web/*/*_tests.mjs` |
 | `demo/` or the program | `node --test demo/*_tests.mjs`; it needs `wasm-ld` |

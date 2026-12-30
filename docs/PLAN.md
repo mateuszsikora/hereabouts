@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, the [README](../README.md) says how to start it on two servers, and [running.md](running.md) has more about running it. A signed tag publishes that image and a release on GitHub (§5.5). A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Scenarios with containers check the finished image as several servers (§5.4). Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, the [README](../README.md) says how to start it on two servers, and [running.md](running.md) has more about running it. Merging the pull request that a workflow opens for a version publishes that image and drafts a release on GitHub, and publishing the draft finishes it (§5.5). A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Scenarios with containers check the finished image as several servers (§5.4). Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -23,8 +23,9 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Page of all servers, adding an address | #12 | exists |
 | Scenarios with containers | #13 | exists |
 | README and quick start | #14 | exists |
-| Publishing images and releases with a tag | #15 | exists |
+| Publishing the tested images, and releases on GitHub | #15 | exists |
 | Release of version 0.1.0 | #37 | exists |
+| Releases without manual steps | #40 | exists |
 | Public repository | #16 | planned |
 | Demo with a simulated network | #30 | exists; publishing waits for #16 |
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
@@ -50,7 +51,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 
 ### 3.1 Files of the program
 
-The files of #3 to #13, #15, #17 and #30 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #13, #15, #17, #30 and #40 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
@@ -72,13 +73,13 @@ The files of #3 to #13, #15, #17 and #30 exist, the rest is planned. A directory
 | `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |
 | `exchange/wire`, `exchange/network`, `exchange/server`, `exchange/client` | `wire` reads and writes messages and chooses what fits into one; `network` is the value behind the lock: the registry, the turn of every receiver and the last outcome of every address; `server` is the endpoint; `client` sends to one address, merges the answer and names the outcome | #10 |
 | `exchange/schedule`, `exchange/targets`, `exchange/sender` | `schedule` says when to send, and `targets` makes one list of addresses per server; `sender` takes the events, wakes the task in `main` and sends one round. `sender_tests` also has a network of several servers in simulated time | #11 |
-| `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, `state-test.sh`, which tests the file, the subcommands and one message in containers, and `publish.sh`, which puts two finished images under one name and copies them to a registry, with its test `publish-test.sh`. The tests of the instruction check are in `scripts/tests/` | #6, #8, #15 |
+| `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, `state-test.sh`, which tests the file, the subcommands and one message in containers, `publish.sh`, which puts two finished images under one name and copies them to a registry, and `move-tags.sh`, which lets other tags lead to a published version, both with their test `publish-test.sh`. The tests of the instruction check are in `scripts/tests/` | #6, #8, #15, #40 |
 | `e2e/` | scenarios with containers: `run.py` is the command, `scenarios.py` has one function per scenario, `network.py` makes the servers and watches their pages, `helper.py` runs in small containers next to them. Its `README.md` says how to run them and has the variables that only they use | #13 |
 | `demo/` | the demo ([ADR 0014](ADR/0014-the-demo-runs-our-own-code-in-the-browser.md)), which is in neither the program nor the image. `scenario` has the invented servers and what happens to them, `lan` plays their network with the functions of the program, and `main` is the module that answers one request; `lan_tests` covers the first two. `build.mjs` makes the site, `backend.mjs` runs the module in the browser and in Node, `loader.mjs` puts the dashboard into `dashboard.html`, and `index.html` has the bar around it; `site_tests.mjs` covers the built site, the module and the loader | #30 |
 
 ### 3.2 Files of the repository
 
-These exist: `docs/`, with the introduction of every release in `docs/releases/`, `scripts/` with its tests, `.githooks/`, `.github/` with the CI and the release, `.claude/` and `.agents/`, `AGENTS.md`, `CONTRIBUTING.md`. What each document is for is in the table of `AGENTS.md`.
+These exist: `docs/`, with the introductions of releases in `docs/releases/`, `scripts/` with its tests, `.githooks/`, `.github/` with the CI and the three workflows of a release, `.claude/` and `.agents/`, `AGENTS.md`, `CONTRIBUTING.md`. What each document is for is in the table of `AGENTS.md`.
 
 ## 4. Structure of the program
 
@@ -131,9 +132,9 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | the same with `--target check` | no instruction that old processors lack (§5.3) | exists |
 | the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, its log begins with the version of its label, it answers, and stops with exit code 0 within 5 seconds | exists |
 | `image/state-test.sh <image>` | the ID and the addresses last, `forget` works after a restart and after a kill, a message is answered and `debug` shows what it brought, and the checks at start (spec §8.6), in real containers; it needs an image for the processor of this machine | exists |
-| `image/publish-test.sh` | `image/publish.sh`, with two tiny images and a registry of its own; it needs Docker on Linux, not Docker Desktop | exists |
+| `image/publish-test.sh` | `image/publish.sh` and `image/move-tags.sh`, with two tiny images and a registry of its own; it needs Docker on Linux, not Docker Desktop | exists |
 | `python3 e2e/run.py` | the finished image in networks of several servers (§5.4); one number after it runs one scenario | exists |
-| `docker/testdata/record.sh` | nothing by itself: it records the answers of the newest Docker for the tests, before every release | exists |
+| `docker/testdata/record.sh` | nothing by itself: it records the answers of the newest Docker for the tests. "Prepare release" runs it (§5.5) | exists |
 
 ### 5.2 CI
 
@@ -170,18 +171,37 @@ They do not cover:
 
 ### 5.5 Release
 
-A tag that begins with `v` starts `.github/workflows/release.yml`. How to make one is in [CONTRIBUTING.md](../CONTRIBUTING.md#releases), the reasons are in [ADR 0017](ADR/0017-publish-the-tested-image.md). Its jobs run one after the other, and each needs the one before:
+A release goes through three workflows. A person starts the first one with a version, merges the pull request that it opens, and publishes the draft that the second one makes. How to do that is in [CONTRIBUTING.md](../CONTRIBUTING.md#releases), the reasons are in [ADR 0018](ADR/0018-release-by-merging-and-publishing-a-draft.md) and [ADR 0017](ADR/0017-publish-the-tested-image.md).
+
+**`prepare-release.yml`**, started by hand on `main` with a version:
 
 | Job | What it does | May write |
 |---|---|---|
-| `tag` | `scripts/release.py` refuses a tag that is not like `v0.1.0` or `v0.1.0-rc.1`, has another version than `package.blood`, has no introduction in `docs/releases/`, has no signature that GitHub verified, is not on `main`, or is released already | nothing |
-| `checks` | everything that CI checks (§5.2). Then it keeps the two tested images with the run | nothing |
-| `image` | `image/publish.sh` puts these two images under one name and copies them to `ghcr.io`, with the tags of spec §9.2. It refuses a version that is there already with other images | packages |
-| `release` | makes the release on GitHub: the introduction, then the list of pull requests that GitHub generates | contents |
+| `record` | `scripts/prepare-release.py` refuses another branch, a version that is not like `0.2.0` or `0.2.0-rc.1`, is not higher than the one on `main`, or is released or tagged already, and a branch of an earlier run to which a person has added something. Then `docker/testdata/record.sh` records the answers of the newest Docker | nothing |
+| `pull-request` | asks the same again, sets the version in `package.blood`, `main.blood` and `image/Dockerfile`, and opens the pull request with that and the answers. It takes over only answers from the job before, and refuses them when `docker/testdata/` has changed on `main` since. GitHub holds back the checks of a pull request that a workflow opened, so it approves them | contents, pull requests, actions |
 
-- The versions in `package.blood`, in `main.blood` and in the label are compared by `blood test`, the label with the log of the running image by `image/smoke-test.sh`, for both architectures, and the label with the tag by `image/publish.sh`.
-- `image` and `release` ask `scripts/release.py` again. When a job is repeated later and a higher version is out by then, `latest` stays where it is.
-- The tests of `scripts/release.py` play GitHub. `image/publish-test.sh` tries `image/publish.sh` with a registry of its own in place of `ghcr.io`. The workflow as a whole runs only for a real tag, so a change in it is tried with a pre-release.
+**`release.yml`**, started by a push to `main` that changes `package.blood`. Its jobs run one after the other, and each needs the one before:
+
+| Job | What it does | May write |
+|---|---|---|
+| `version` | `scripts/release.py` compares the version with the one before the push. When it is not higher, nothing else runs. It refuses a version that is released already or has its tag on another commit | nothing |
+| `checks` | everything that CI checks (§5.2). Then it keeps the two tested images with the run | nothing |
+| `tag` | tags the commit | contents |
+| `image` | `image/publish.sh` puts the two images under one name and copies them to `ghcr.io`, under the full version only. It refuses a version that is there already with other images | packages |
+| `draft` | makes the draft: the introduction from `docs/releases/`, if there is one, then the list of pull requests since the last full release, which GitHub generates. A draft that is there already stays as it is | contents |
+| `rehearsal` | only when the workflow was started by hand, and then in place of the three before: `image/publish.sh --rehearsal` puts the images together and stops there | nothing |
+
+**`publish-release.yml`**, started by publishing the draft. The second job needs the first:
+
+| Job | What it does | May write |
+|---|---|---|
+| `image-tags` | `image/move-tags.sh` lets `X.Y` and `latest` lead to the version, when `scripts/release.py` says so by the rules of spec §9.2. It refuses a release that GitHub has as a pre-release although its number is a full one, or the other way round | packages |
+| `latest` | marks the highest full release as the latest one on GitHub, whatever was chosen when publishing | contents |
+
+- The versions in `package.blood`, in `main.blood` and in the label are compared by `blood test`, the label with the log of the running image by `image/smoke-test.sh`, for both architectures, the label with the version of the release by `image/publish.sh`, and the tag with `package.blood` before other tags of the image move.
+- Every job can be repeated. It finds out itself what is done already, and asks again what is released, because it can be repeated days later. Then `latest` stays where it is when a higher version is out.
+- The first workflow only goes up from the version on `main`, so it makes no corrections of an older line. An older version can still be published after a newer one, when its draft was left lying, and the rules hold then too.
+- The tests of the two scripts play GitHub. `image/publish-test.sh` tries the scripts for the image with a registry of its own in place of `ghcr.io`. The workflows as a whole run only on GitHub. A rehearsal tries `release.yml` without its jobs `tag`, `image` and `draft`. A pre-release tries everything except `image/move-tags.sh`, which only a full release needs.
 
 ## 6. Milestones
 
@@ -194,7 +214,7 @@ The milestones are the ones on GitHub.
 | M0: Foundation | #1, #2, #3 | language confirmed, documents, an empty program with CI |
 | M1: One server | #4, #5, #6, #7 | a usable dashboard for a single server |
 | M2: Many servers | #8, #9, #10, #11, #12, #13 | every dashboard shows the whole network, tested in real topologies |
-| M3: Release | #30, #14, #15, #37, #16 | documented, published, public, with a demo |
+| M3: Release | #30, #14, #15, #37, #40, #16 | documented, published, public, with a demo |
 | After v1 | #17 | `VIRTUAL_HOST_MULTIPORTS` |
 
 #9 depends only on `address.blood` and can be written in parallel with #4 to #8.

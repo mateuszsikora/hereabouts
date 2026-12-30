@@ -1,0 +1,64 @@
+# The last step of a release, when somebody publishes the draft: moves the other tags of the image (PLAN §5.5).
+# How to make a release is in CONTRIBUTING.md.
+name: Publish release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+# One at a time, because `latest` depends on what else is published. All of them wait, instead of only the last.
+concurrency:
+  group: publish-release
+  queue: max
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  image-tags:
+    name: tags of the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: which tags lead to this version now?
+        id: release
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: scripts/release.py published "$TAG" >>"$GITHUB_OUTPUT"
+
+      - name: move them
+        if: ${{ steps.release.outputs.image-tags != '' }}
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAGS: ${{ steps.release.outputs.image-tags }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          read -ra tags <<<"$TAGS"
+          image/move-tags.sh ghcr.io/mateuszsikora/hereabouts "$VERSION" "${tags[@]}"
+
+  # The page of a draft offers to make it the latest release, also when a higher one is out.
+  latest:
+    name: latest release on GitHub
+    # Not only for the order: when the first job refuses the release, "Re-run failed jobs" repeats this one too.
+    needs: image-tags
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: mark the highest one
+        run: scripts/release.py latest
