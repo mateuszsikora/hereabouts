@@ -4,6 +4,8 @@ hereabouts is a dashboard for the services behind nginx-proxy on a few servers i
 
 ![The page with four servers. Two are available, one was last seen 30 minutes ago and one is offline. Below them are the services of the first two servers, each with its state and address.](docs/screenshot.png)
 
+**[Try the demo](https://mateuszsikora.github.io/hereabouts/)** in your browser, without Docker. Its servers and services are invented.
+
 ## Who it is for
 
 You run [nginx-proxy](https://github.com/nginx-proxy/nginx-proxy) on one or more servers, and everybody in your local network may see what runs there. The servers are 64-bit, ARM or Intel and AMD: `docker version --format '{{.Server.Arch}}'` says `arm64` or `amd64`.
@@ -11,8 +13,6 @@ You run [nginx-proxy](https://github.com/nginx-proxy/nginx-proxy) on one or more
 **There is no login. Do not put it on the internet.** When nginx-proxy on a server can be reached from the internet, so can the dashboard behind it, even if its name is not in public DNS. Then do not run it on that server.
 
 ## Quick start
-
-> While the repository is private, its images are too. To download one, [log in](docs/running.md#log-in-to-download) on each server first.
 
 The two servers here are `server-a` and `server-b`. Each dashboard gets a name of its own, here `dashboard.server-a.example.lan` and `dashboard.server-b.example.lan`. Replace them with names that lead to your servers, in the same way as the names of your other services.
 
@@ -227,8 +227,10 @@ Every dashboard describes only the services of its own server. So look at the lo
 - **Anyone in your network** can see the list, add an address, and send the dashboards invented servers or replace the entry of a real one. They cannot start, stop or change containers through it.
 - **What leaves a server:** its name, its address and a random ID, and the names, addresses and states of its services. Other variables of your containers, such as passwords, are never sent, shown or logged. The page loads nothing from the internet.
 
+[SECURITY.md](SECURITY.md) says how to report a security problem privately, and what is not one.
+
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change. [docs/spec.md](docs/spec.md) describes what the program does and why, and [docs/running.md](docs/running.md) has more about running it.
+Report a problem in an [issue](https://github.com/mateuszsikora/hereabouts/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change. [docs/spec.md](docs/spec.md) describes what the program does and why, and [docs/running.md](docs/running.md) has more about running it.
 
 hereabouts is under the [MIT licence](LICENSE).

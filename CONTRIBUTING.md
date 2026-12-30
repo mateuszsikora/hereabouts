@@ -2,6 +2,30 @@
 
 This file is the source of truth for branches, commits, pull requests, labels, releases and setup. What the program does is in [docs/spec.md](docs/spec.md); rules for the content are in [AGENTS.md](AGENTS.md), and they hold for people too.
 
+## From a fork
+
+Without write access to this repository, you work in a copy of your own, a fork. Look for an issue first, or open one: the branch and the commits name its number. With the [GitHub CLI](https://cli.github.com/), this makes the fork and downloads it:
+
+```sh
+gh repo fork mateuszsikora/hereabouts --clone
+cd hereabouts
+```
+
+Without it, use "Fork" on the page of the repository, and clone your fork. Then go through the [setup](#setup).
+
+Begin every branch at the newest `main`. First bring your fork up to date, with "Sync fork" on its page or with the first of these commands, with your GitHub name in place of `someone`:
+
+```sh
+gh repo sync someone/hereabouts
+git fetch origin
+git switch --create fix/42-wrong-link origin/main
+```
+
+`git push -u origin HEAD` sends the branch to your fork. Then open the pull request on GitHub, against `main` of this repository.
+
+- The checks run there. They may wait until the maintainer approves them. They get no secrets and cannot write anything.
+- Leave Actions switched off in your fork, as GitHub makes it. The workflows that publish are made for this repository only.
+
 ## Setup
 
 You need Git, Bash and Python 3, for the program Blood (step 4), and for the tests of the page's script and for the demo Node 20 or newer, without packages.
@@ -16,10 +40,23 @@ You need Git, Bash and Python 3, for the program Blood (step 4), and for the tes
 
    Git takes the hook from the files that are checked out. **On a commit without `.githooks/` there is no check, and Git does not say so.** To push such a commit, stay on a branch that has the hook and name the commit: `git push origin <sha>:refs/heads/<branch>`.
 
-2. **Sign your commits**, with a GPG or SSH key that GitHub knows as yours. Any key that you use already is fine. The address in the commit has to be one that the key and your GitHub account have, otherwise GitHub shows the commit as "Unverified":
+2. **Choose the address of your commits.** It becomes public with them and stays in the history. It has to be one of your GitHub account. If you do not want to show your own, take the `noreply` address that GitHub has for you. It is in the settings of your account, under Emails, and looks like this one:
+
+   ```sh
+   git config user.email 1+someone@users.noreply.github.com
+   ```
+
+   **Sign your commits**, with a GPG or SSH key that GitHub knows as yours. Any key that you use already is fine. A GPG key has to have the address of the commit too, otherwise GitHub shows the commit as "Unverified":
 
    ```sh
    git config commit.gpgsign true
+   ```
+
+   For an SSH key, Git also has to know which one. Add the same key on GitHub as a signing key, even if you log in with it already:
+
+   ```sh
+   git config gpg.format ssh
+   git config user.signingkey ~/.ssh/id_ed25519.pub
    ```
 
 3. **The list of private terms** is optional. Without one, say so once per clone, and the hook warns instead of refusing the push:
@@ -39,9 +76,9 @@ You need Git, Bash and Python 3, for the program Blood (step 4), and for the tes
    "${EDITOR:-vi}" ~/.config/hereabouts/private-terms
    ```
 
-   Where the list exists, the hook also refuses commits whose author or committer does not have a GitHub `noreply` address. Without a list you choose the address yourself; it becomes public with the commit.
+   Where the list exists, the hook also refuses commits whose author or committer does not have a GitHub `noreply` address. Without a list it accepts every address.
 
-   By hand, `scripts/check-private.sh --optional` accepts a missing list too.
+   By hand, the script needs `--optional` when there is no list: `scripts/check-private.sh --optional`.
 
 4. **Install Blood 0.0.25**, the version that `package.blood` pins. It needs one of these:
 
@@ -138,7 +175,7 @@ The commits in the pull request of a release are the one exception: they have no
 | `image/state-test.sh <image>` | after a change in `store/`, `control/` or the start of the program; it needs Docker and a new image |
 | `image/publish-test.sh` | after a change in `image/publish.sh` or `image/move-tags.sh`; it needs Docker on Linux (see below) |
 | `python3 e2e/run.py` | after a change in `exchange/`, `docker/`, `test_time.blood` or `e2e/`, or in when or where something is sent; it needs Docker and some minutes |
-| `scripts/check-private.sh` | before a commit |
+| `scripts/check-private.sh`, with `--optional` when you have no list | before a commit |
 
 CI runs all of them except `check-private.sh`, on every pull request, on `main` and before every release (PLAN §5.2). `state-test.sh` and the scenarios run there only for amd64.
 
@@ -197,7 +234,7 @@ docker rm --force --volumes publish-test
 | `fix` | `bug` |
 | `docs` | `documentation` |
 
-Other types get none. No new labels.
+Other types get none. No new labels. Without write access you cannot set one; the maintainer does it then.
 
 ## Releases
 
@@ -223,7 +260,7 @@ Merging starts "Release". It runs all checks again, makes the tag, publishes the
 
 ### 3. Publish the draft
 
-The draft is on the page "Releases". Before you publish it, you can try the image: `ghcr.io/mateuszsikora/hereabouts:0.2.0` leads to it already, and `0.2` and `latest` do not. When the image has changed, start it on a real Raspberry Pi 4, because CI only emulates one. While the repository is private, [log in](docs/running.md#log-in-to-download) first.
+The draft is on the page "Releases". Before you publish it, you can try the image: `ghcr.io/mateuszsikora/hereabouts:0.2.0` leads to it already, and `0.2` and `latest` do not. When the image has changed, start it on a real Raspberry Pi 4, because CI only emulates one.
 
 Publishing starts "Publish release", which lets `0.2` and `latest` lead to this version, unless a higher one has them. Leave "Set as a pre-release" as it is: the number of the version decides, and the run refuses a release that is marked differently. That run being green is the end of the release.
 

@@ -11,7 +11,8 @@ hereabouts is a dashboard for services behind nginx-proxy on a few servers in on
 | [README.md](README.md) | for people who use the program: quick start, settings, problems, security |
 | [docs/running.md](docs/running.md) | more about running it: building the image, names, the file on disk, and what access to Docker means |
 | [docs/ADR/](docs/ADR/) | one decision per file, with the rejected alternatives |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | source of truth for branches, commits, pull requests, labels, releases and setup |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | source of truth for branches, commits, pull requests, labels, releases and setup, also from a fork |
+| [SECURITY.md](SECURITY.md) | how to report a security problem, and what is not one |
 | [.claude/skills/create-pr/SKILL.md](.claude/skills/create-pr/SKILL.md) | how to open a pull request; use it for every one except that of a release, which a workflow opens (CONTRIBUTING.md, "Releases") |
 
 ## Rules
