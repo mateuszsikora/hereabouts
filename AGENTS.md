@@ -8,7 +8,8 @@ hereabouts is a dashboard for services behind nginx-proxy on a few servers in on
 |---|---|
 | [docs/spec.md](docs/spec.md) | what the program does and why. It wins over the issues |
 | [docs/PLAN.md](docs/PLAN.md) | how it is built and checked, the milestones, and **what already exists** |
-| [docs/running.md](docs/running.md) | how to run the image, and what access to Docker means |
+| [README.md](README.md) | for people who use the program: quick start, settings, problems, security |
+| [docs/running.md](docs/running.md) | more about running it: building the image, names, the file on disk, and what access to Docker means |
 | [docs/ADR/](docs/ADR/) | one decision per file, with the rejected alternatives |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | source of truth for branches, commits, pull requests, labels and setup |
 | [.claude/skills/create-pr/SKILL.md](.claude/skills/create-pr/SKILL.md) | how to open a pull request; use it for every one |

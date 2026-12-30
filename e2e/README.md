@@ -10,12 +10,12 @@ You need Docker and Python 3.9 or newer, without packages. From the root of the 
 |---|---|
 | `python3 e2e/run.py` | builds the image from the working tree, runs all scenarios, removes the image again |
 | `python3 e2e/run.py 5` | only scenario 5, and prints every step |
-| `python3 e2e/run.py --image hereabouts` | all scenarios with an image that is there already |
+| `python3 e2e/run.py --image ghcr.io/mateuszsikora/hereabouts` | all scenarios with an image that is there already |
 | `python3 e2e/run.py --list` | prints the scenarios with their numbers |
 
 - One scenario runs at a time. `--jobs 3` runs three, and needs about 30 small containers at the same time. On a machine where Docker has little memory, such as Docker Desktop with 2 or 3 GB, leave it at one.
 - All of them take 10 to 15 minutes that way, depending on how busy the machine is, and scenario 5 alone takes about 4.
-- Building the image is the heavy part, because it compiles the program inside Docker. To run the scenarios several times, build it once as in [running.md](../docs/running.md) and use `--image`.
+- Building the image is the heavy part, because it compiles the program inside Docker. To run the scenarios several times, build it once as in [running.md](../docs/running.md#build-the-image) and use `--image`.
 - When a scenario fails, the runner says why. When it waited in vain, that is what it waited for and what every page showed. The logs of all its containers, also of those that it had removed, go to a new directory, or to the one of `--logs`.
 - `--limit 480` gives up after 8 minutes, counted from the start and with the build. A build that has begun is still finished. What is still running then fails and leaves its logs, and what has not begun fails too. After Ctrl-C there are no logs.
 - The first run downloads two images, plain Python and nginx-proxy. They stay.
