@@ -1,6 +1,6 @@
 {
-    "Id": "e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701",
-    "Created": "2026-12-28T20:09:18.224556799Z",
+    "Id": "db411b8cebf4ac80606eaf92fe83b763961da8ff1548dbbbf2985ce0e431035e",
+    "Created": "2026-12-30T00:42:36.315237379Z",
     "Path": "true",
     "Args": [],
     "State": {
@@ -13,14 +13,14 @@
         "Pid": 0,
         "ExitCode": 0,
         "Error": "",
-        "StartedAt": "2026-12-28T20:09:18.256196508Z",
-        "FinishedAt": "2026-12-28T20:09:18.327656716Z"
+        "StartedAt": "2026-12-30T00:42:37.022286963Z",
+        "FinishedAt": "2026-12-30T00:42:37.168289504Z"
     },
     "Image": "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
-    "ResolvConfPath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/resolv.conf",
-    "HostnamePath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/hostname",
-    "HostsPath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/hosts",
-    "LogPath": "/var/lib/docker/containers/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701/e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701-json.log",
+    "ResolvConfPath": "/var/lib/docker/containers/db411b8cebf4ac80606eaf92fe83b763961da8ff1548dbbbf2985ce0e431035e/resolv.conf",
+    "HostnamePath": "/var/lib/docker/containers/db411b8cebf4ac80606eaf92fe83b763961da8ff1548dbbbf2985ce0e431035e/hostname",
+    "HostsPath": "/var/lib/docker/containers/db411b8cebf4ac80606eaf92fe83b763961da8ff1548dbbbf2985ce0e431035e/hosts",
+    "LogPath": "/var/lib/docker/containers/db411b8cebf4ac80606eaf92fe83b763961da8ff1548dbbbf2985ce0e431035e/db411b8cebf4ac80606eaf92fe83b763961da8ff1548dbbbf2985ce0e431035e-json.log",
     "Name": "/wiki",
     "RestartCount": 0,
     "Driver": "overlayfs",
@@ -165,7 +165,7 @@
                 "Aliases": null,
                 "DriverOpts": null,
                 "GwPriority": 0,
-                "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
+                "NetworkID": "4cf6c02b94d42686181660767295ebfc9052dfbefc1616693e4509d2542bbaea",
                 "EndpointID": "",
                 "Gateway": "",
                 "IPAddress": "",

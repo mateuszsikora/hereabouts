@@ -1,0 +1,163 @@
+# All checks, for `ci.yml` and `release.yml` (PLAN §5.2). No job here may ask for more permissions than
+# reading: GitHub then refuses every workflow that calls this one without giving them.
+name: checks
+
+on:
+  workflow_call:
+    inputs:
+      keep-images:
+        description: keep the tested images with the run, as `image-<arch>`
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.25
+  BLOOD_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+  # Blood does not look for the pinned toolchain itself: in CI it refuses to download one.
+  BLOOD_TOOLCHAIN: local
+
+jobs:
+  program:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+
+      - name: toolchain
+        run: |
+          grep -F "toolchain: \"$BLOOD_VERSION\"" package.blood
+          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "$BLOOD_SHA256  $archive" | sha256sum --check
+          mkdir blood
+          tar -xzf "$archive" -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: packages
+        run: blood pkg fetch
+
+      - name: check
+        run: blood check
+
+      - name: lint
+        run: blood lint
+
+      - name: tests
+        run: blood test
+
+      - name: tests of the page's scripts
+        run: node --test web/*_tests.mjs web/*/*_tests.mjs
+
+      - name: wasm-ld for the demo
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends lld
+
+      - name: demo
+        run: node demo/build.mjs
+
+      - name: tests of the demo
+        run: node --test demo/*_tests.mjs
+
+      # check-private.sh does not run here: the list of private terms must never leave its owner.
+      - name: references
+        run: python3 scripts/check-refs.py
+
+      - name: tests of the scripts
+        run: python3 -m unittest discover -s scripts/tests
+
+      # GitHub Pages works only for a public repository, so before that nothing is published.
+      - name: keep the demo for publishing
+        if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.private }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: demo/site
+
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            processor: Nehalem
+          - arch: arm64
+            processor: cortex-a53
+    name: image (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Without provenance the result is a plain image, also where Docker would wrap it into an index.
+      BUILD: docker buildx build --file image/Dockerfile --platform linux/${{ matrix.arch }} --provenance=false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: build
+        run: |
+          $BUILD --tag hereabouts:${{ matrix.arch }} --load .
+          docker image inspect --format 'size: {{.Size}} bytes' hereabouts:${{ matrix.arch }}
+
+      # Each check runs whatever the other one says: neither is enough alone (PLAN §5.3).
+      - name: start and stop on an emulated ${{ matrix.processor }}
+        if: ${{ !cancelled() }}
+        run: |
+          $BUILD --target old --tag hereabouts-old:${{ matrix.arch }} --load .
+          image/smoke-test.sh hereabouts-old:${{ matrix.arch }} --init
+
+      - name: instructions
+        if: ${{ !cancelled() }}
+        run: $BUILD --target check --progress plain .
+
+      - name: start and stop without emulation
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        run: image/smoke-test.sh hereabouts:amd64
+
+      - name: the file on disk, the subcommands and a message
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        run: image/state-test.sh hereabouts:amd64
+
+      - name: publishing, with a registry of its own
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        run: image/publish-test.sh
+
+      # Here and not in a job of its own, which would have to build the image again.
+      - name: scenarios
+        id: scenarios
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        # The runner gives up before that, because it writes no logs when it is stopped from outside.
+        timeout-minutes: 10
+        run: python3 e2e/run.py --image hereabouts:amd64 --jobs 3 --limit 480 --logs "$RUNNER_TEMP/scenarios"
+
+      - name: logs of the scenarios
+        if: ${{ !cancelled() && steps.scenarios.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenarios
+          path: ${{ runner.temp }}/scenarios
+
+      # Only after every step above, and the very image that they had.
+      - name: save the image
+        if: ${{ inputs.keep-images }}
+        run: docker save --output "$RUNNER_TEMP/${{ matrix.arch }}.tar" hereabouts:${{ matrix.arch }}
+
+      - name: keep the image
+        if: ${{ inputs.keep-images }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          if-no-files-found: error
+          # Otherwise a repeated run fails here, because the first one has left an image with this name.
+          overwrite: true

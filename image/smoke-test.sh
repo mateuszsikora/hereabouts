@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Starts an image, waits until Docker calls it healthy, asks for a page and stops it (PLAN §5.3).
+# Starts an image, waits until Docker calls it healthy, looks for its version in the log, asks for a page
+# and stops it (PLAN §5.3).
 #
 # usage: image/smoke-test.sh IMAGE [OPTION OF docker run]...
 #
@@ -38,6 +39,10 @@ for _ in {1..60}; do
   sleep 1
 done
 [[ $health == healthy ]] || failed "is $health after a minute: $(of_container '{{json .State.Health.Log}}')"
+
+version="$(of_container '{{index .Config.Labels "org.opencontainers.image.version"}}')"
+first="$(docker logs "$container" 2>&1 | sed -n 1p)"
+[[ $first == "hereabouts $version" ]] || failed "is labelled $version, but the log begins with: $first"
 
 address="$(docker port "$container" 8080/tcp | head -n 1)"
 [[ $(curl -fsS --max-time 5 "http://$address/healthz") == ok ]] || failed "/healthz does not answer ok"

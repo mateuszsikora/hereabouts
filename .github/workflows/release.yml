@@ -1,0 +1,102 @@
+# Publishes a tagged version (PLAN §5.5). How to make a release is in CONTRIBUTING.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# One at a time, because `latest` depends on what is released already.
+concurrency: release
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  # First of all, so that a wrong tag is refused in seconds. Every job that writes asks again, because a
+  # job can be repeated days later, when another version is out.
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: may this tag be released?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.py "$TAG"
+
+  checks:
+    needs: tag
+    uses: ./.github/workflows/checks.yml
+    with:
+      keep-images: true
+
+  image:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: names of the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.py "$TAG" >>"$GITHUB_OUTPUT"
+
+      - name: the tested images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+
+      - name: publish
+        env:
+          TOKEN: ${{ github.token }}
+          TAGS: ${{ steps.release.outputs.image-tags }}
+        run: |
+          for image in "$RUNNER_TEMP"/images/*.tar; do docker load --input "$image"; done
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          read -ra tags <<<"$TAGS"
+          image/publish.sh hereabouts ghcr.io/mateuszsikora/hereabouts "${tags[@]}"
+
+  # Last, so that a release on GitHub always has its image.
+  release:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: names of the release
+        id: release
+        run: scripts/release.py "$TAG" >>"$GITHUB_OUTPUT"
+
+      - name: release with notes
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+          LATEST: ${{ steps.release.outputs.latest }}
+          SINCE: ${{ steps.release.outputs.since }}
+        run: |
+          options=(--verify-tag --title "$VERSION" --prerelease="$PRERELEASE" --latest="$LATEST")
+          options+=(--notes-file "docs/releases/$VERSION.md" --generate-notes)
+          if [[ -n $SINCE ]]; then options+=(--notes-start-tag "$SINCE"); fi
+          gh release create "$TAG" "${options[@]}"

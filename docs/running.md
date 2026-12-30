@@ -4,7 +4,7 @@ What the [README](../README.md) has no room for. The quick start and the most co
 
 ## Build the image
 
-There is no published image yet (#15). Build it on one computer, under the name that the quick start uses, and copy it to the servers. The computer needs Git, Docker with buildx, and SSH to every server, with a user there who may use Docker. Its processor has to be newer than the ones that the finished program runs on: an Apple Silicon Mac, a Raspberry Pi 5, or Intel and AMD with AVX2. A Raspberry Pi 4 cannot build the image, only run it.
+You need this until version 0.1.0 is released, or to run a change of your own. Otherwise Docker downloads the image. Build it on one computer, under the name that the quick start uses, and copy it to the servers. The computer needs Git, Docker with buildx, and SSH to every server, with a user there who may use Docker. Its processor has to be newer than the ones that the finished program runs on: an Apple Silicon Mac, a Raspberry Pi 5, or Intel and AMD with AVX2. A Raspberry Pi 4 cannot build the image, only run it.
 
 1. Ask each server for its processor:
 
@@ -30,6 +30,21 @@ There is no published image yet (#15). Build it on one computer, under the name 
 
 If your servers have different processors, build and copy for one kind first and then for the other. Both images have the same name, so the second build takes the place of the first on your computer.
 
+## Log in to download
+
+While the repository is private, its images are private too, and Docker has to log in, once on every server:
+
+1. On GitHub, open Settings, Developer settings, Personal access tokens, **Tokens (classic)**, and generate a token with the scope `read:packages` and nothing else. The registry does not take the fine-grained ones. The account needs access to the repository.
+2. On the server, with your GitHub name. Paste the token when Docker asks for the password:
+
+   ```sh
+   docker login ghcr.io --username someone
+   ```
+
+- Log in as the user who downloads. If you write `sudo docker`, write `sudo docker login` too.
+- Docker keeps the token, usually readable in `~/.docker/config.json`. So use a token that can do nothing else, and delete it on GitHub when you do not need it any more.
+- When the token has expired, only downloads fail. A dashboard that runs goes on, also after a restart.
+
 ## The container
 
 [The quick start](../README.md#quick-start) has the command and the Compose file. About them:
@@ -54,6 +69,50 @@ The dashboard keeps its ID and the addresses of other dashboards in `/data/state
 - When the file cannot be written, for example because the disk is full, the dashboard goes on. The page has a warning, and the log says why. Solve that and restart the container: the warning stays until the file is written again, and that happens at a start or when an address changes.
 - A file that cannot be read is kept as `state.json.corrupt`, and the dashboard starts as a new server.
 - With `--read-only`, the container also needs `--tmpfs /run`, or `tmpfs: /run` in Compose. Otherwise the subcommands `forget` and `debug` do not work.
+
+## Update
+
+The first line of this says which version runs:
+
+```sh
+docker exec hereabouts /hereabouts debug
+```
+
+The name of an image can end with a tag, as in `ghcr.io/mateuszsikora/hereabouts:0.1`:
+
+| Tag | What you get |
+|---|---|
+| none, or `latest` | the highest release |
+| `0.1` | the highest of 0.1.0, 0.1.1, 0.1.2 and so on |
+| `0.1.0` | this release |
+| `0.1.0-rc.1` | this pre-release. The other tags never lead to one |
+
+Docker downloads a tag only once. So for an update download it again, and then create the container again. With `docker run`, use the command that you started it with after these two:
+
+```sh
+docker pull ghcr.io/mateuszsikora/hereabouts
+docker rm -f hereabouts
+```
+
+With Compose, in the directory of the file:
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+For another tag, change it in your command or in the file. An image that you built yourself is not downloaded: run `git pull`, [build and copy it](#build-the-image) again, and create the container again without the `pull`.
+
+- The ID and the addresses are in the volume and stay ([What it keeps](#what-it-keeps)), so for the others it is still the same server. Without a volume it becomes a new one.
+- To go back, use the tag of the older version. When the file in the volume has a format that the older version does not know, that one does not start and says so. It leaves the file as it is, so the newer version works again.
+
+## Which versions work together
+
+Dashboards talk to each other in a format with a number, the `protocol`. **Versions with the same `protocol` work together**, so you can update one server after the other, in any order. Every version so far has `protocol` 1.
+
+Two dashboards with different numbers exchange nothing. Each of them goes on with all others that have its own number, and `debug` says `a dashboard with an incompatible version` below the address of the other one. Update the older one.
+
+The answer of a running dashboard begins with its number. [The request for it](#what-it-knows-about-other-servers) is below.
 
 ## Connect it to other dashboards
 

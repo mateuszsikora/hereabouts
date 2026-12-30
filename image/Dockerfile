@@ -71,7 +71,7 @@ LABEL org.opencontainers.image.title="hereabouts" \
       org.opencontainers.image.description="A dashboard for the services behind nginx-proxy on a few servers in one local network" \
       org.opencontainers.image.source="https://github.com/mateuszsikora/hereabouts" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="0.1.0-rc.1" \
       hereabouts.dashboard="true"
 # Exactly one port, so that nginx-proxy finds it without `VIRTUAL_PORT`.
 EXPOSE 8080

@@ -237,7 +237,7 @@ Two servers tell each other everything they know in one request, `POST /api/v1/e
 }
 ```
 
-- The text is UTF-8. `protocol` is the version of the format; this document describes version 1.
+- The text is UTF-8. `protocol` is the version of the format; this document describes version 1. Dashboards with the same `protocol` work together, whatever their own versions are.
 - `from` is the ID of whoever wrote the message, in the form of §4.2.
 - `servers` has the writer's own entry with the settled list (§2.8), and every entry that is to be passed on: those of servers that are not dead (§6.1) and not hidden (§3.5).
 - The answer always includes the entry of the server that asked, if we know it, even when we consider it dead. That is how a server with a wrong clock learns its last `time`.
@@ -674,6 +674,8 @@ It asks through the control socket (§8.7) and is not available over the network
 - It exposes exactly one port, 8080, so that nginx-proxy finds it without `VIRTUAL_PORT`.
 - It has the label `hereabouts.dashboard=true` (§2.1) and the usual `org.opencontainers.image.*` labels.
 - Its health check runs `hereabouts healthcheck` (§8.8).
+- It is published as `ghcr.io/mateuszsikora/hereabouts`, for both architectures under one name. A release such as 0.1.0 has the tags `0.1.0`, `0.1` and `latest`. `0.1` is the highest release of its line and `latest` the highest of all, so a correction of an older line moves the first and not the second. A pre-release has only the tag with its full version, such as `0.1.0-rc.1`.
+- The tag with the full version, the label `org.opencontainers.image.version`, the log (§9.1) and `debug` (§8.8) all say the same version.
 
 ### 9.3 Root and the Docker socket
 

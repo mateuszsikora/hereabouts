@@ -1,6 +1,6 @@
 # Recorded answers of Docker
 
-The JSON files are what Docker Engine 29.10.2 (API 1.57) answered on 2026-12-28, indented by `python3 -m json.tool` and otherwise unchanged. The tests of `docker/` read them.
+The JSON files are what Docker Engine 29.10.2 (API 1.57) answered on 2026-12-30, indented by `python3 -m json.tool` and otherwise unchanged. The tests of `docker/` read them.
 
 | File | Request |
 |---|---|

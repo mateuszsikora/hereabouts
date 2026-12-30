@@ -1,6 +1,6 @@
 # Contributing
 
-This file is the source of truth for branches, commits, pull requests, labels and setup. What the program does is in [docs/spec.md](docs/spec.md); rules for the content are in [AGENTS.md](AGENTS.md), and they hold for people too.
+This file is the source of truth for branches, commits, pull requests, labels, releases and setup. What the program does is in [docs/spec.md](docs/spec.md); rules for the content are in [AGENTS.md](AGENTS.md), and they hold for people too.
 
 ## Setup
 
@@ -132,10 +132,11 @@ Closes #4
 | `python3 -m unittest discover -s scripts/tests` | after a change in `scripts/`, `.githooks/` or `image/check-instructions.sh` |
 | the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |
 | `image/state-test.sh <image>` | after a change in `store/`, `control/` or the start of the program; it needs Docker and a new image |
+| `image/publish-test.sh` | after a change in `image/publish.sh`; it needs Docker on Linux (see below) |
 | `python3 e2e/run.py` | after a change in `exchange/`, `docker/`, `test_time.blood` or `e2e/`, or in when or where something is sent; it needs Docker and some minutes |
 | `scripts/check-private.sh` | before a commit |
 
-CI runs all of them except `check-private.sh`, on every pull request and on `main` (PLAN §5.2). `state-test.sh` and the scenarios run there only for amd64.
+CI runs all of them except `check-private.sh`, on every pull request, on `main` and before every release (PLAN §5.2). `state-test.sh` and the scenarios run there only for amd64.
 
 `check-refs.py` also prints hints: a reference whose surroundings have nothing in common with the heading it points at. Look at them. They are not errors.
 
@@ -166,6 +167,16 @@ python3 e2e/run.py 5
 
 More is in [e2e/README.md](e2e/README.md).
 
+### Docker on Linux for publish-test.sh
+
+`image/publish.sh` puts the two images together in a registry on the same machine, which the engine of Docker Desktop does not reach. There, this runs its test in a Docker of its own:
+
+```sh
+docker run --detach --privileged --name publish-test --volume "$PWD:/repo:ro" --workdir /repo docker:dind dockerd
+docker exec publish-test sh -c 'apk add -q bash curl; until docker version >/dev/null 2>&1; do sleep 1; done; image/publish-test.sh'
+docker rm --force --volumes publish-test
+```
+
 ## Pull requests
 
 - Agents open them with the `create-pr` skill in `.claude/skills/create-pr`. People fill in the template.
@@ -182,3 +193,64 @@ More is in [e2e/README.md](e2e/README.md).
 | `docs` | `documentation` |
 
 Other types get none. No new labels.
+
+## Releases
+
+A release has a version such as `0.1.0`, a pre-release one such as `0.1.0-rc.1`. A signed tag on `main` publishes it: `.github/workflows/release.yml` runs all checks again and then publishes the images that it has just tested. What it refuses, and what each job does, is in PLAN §5.5.
+
+A pre-release has only its own tag, so nobody gets it by accident. Make one before a release that changes the image or the workflow, and start its arm64 image on a real Raspberry Pi 4: CI only emulates one.
+
+### 1. The pull request that sets the version
+
+- [ ] The version in `package.blood`, in `VERSION` in `main.blood` and in the label in `image/Dockerfile`. `blood test` compares the three.
+- [ ] The introduction in `docs/releases/<version>.md`: a few sentences for people who use the program, what is new and what to look at when updating. It has no heading. GitHub puts the list of pull requests below it.
+- [ ] The answers of the newest Docker, recorded again ([docker/testdata/README.md](docker/testdata/README.md)).
+- [ ] When `protocol` changed: "Which versions work together" in [docs/running.md](docs/running.md#which-versions-work-together).
+
+The list of pull requests begins after the last full release. Before the first one GitHub chooses the beginning, which can be the last pre-release.
+
+### 2. The tag
+
+After merging, with the key that signs your commits:
+
+```sh
+git fetch origin
+git tag -s v0.1.0 -m 'hereabouts 0.1.0' origin/main
+git push origin v0.1.0
+```
+
+### 3. Afterwards
+
+The run is on the page "Actions" of the repository. When it is green, this shows the image with `linux/amd64` and `linux/arm64`; do the same for `0.1` and `latest`, which a pre-release does not move:
+
+```sh
+docker buildx imagetools inspect ghcr.io/mateuszsikora/hereabouts:0.1.0
+```
+
+While the repository is private, [log in](docs/running.md#log-in-to-download) first.
+
+### When it goes wrong
+
+What to do depends on whether the job `image` has started in any run for this version, because that job publishes.
+
+**It has not.** Nothing is published, and the tag can be used again. If the failure has nothing to do with the version, such as a download that broke, "Re-run failed jobs" is enough. Otherwise the job that failed says why. Remove the tag, repair the cause with a pull request if it needs one, and tag again:
+
+```sh
+git tag -d v0.1.0
+git push origin --delete v0.1.0
+```
+
+**It has.** Leave the tag where it is.
+
+- The job `image` or `release` failed: "Re-run failed jobs" does the rest with the same tested images, as long as GitHub keeps them with the run. Do not use "Re-run all jobs": it replaces the tested images with new ones. Those are refused under a version that is out, and then "Re-run failed jobs" cannot finish that version either.
+- Repeating does not help, for example because the workflow itself has a mistake, or because the tested images are gone: repair the cause, if there is one, and release the next version, `0.1.0-rc.2` after `0.1.0-rc.1` or `0.1.1` after `0.1.0`.
+- A mistake shows after the release: release the next version too. The job `tag` refuses one that is released already.
+
+### Only for 0.1.0
+
+The pull request for 0.1.0 (#37) also makes these texts true, and removes this list:
+
+- [ ] `README.md`: the first paragraph of the note at the beginning of the quick start goes, the one about logging in stays until #16.
+- [ ] `docs/running.md`, "Build the image": only a change of your own is a reason to build it.
+- [ ] PLAN §1: the release of version 0.1.0 is not planned any more, it exists.
+- [ ] `docs/releases/0.1.0.md` links to the notes of the pre-releases, because the list of pull requests can begin after the last of them.
