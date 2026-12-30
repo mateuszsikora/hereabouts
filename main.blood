@@ -2,7 +2,7 @@
 namespace hereabouts
 
 /// The same as `version` in `package.blood`; a test compares them, also with the image.
-const VERSION: str = "0.1.0-rc.1"
+const VERSION: str = "0.1.0"
 
 const PORT: u16 = 8080
 
