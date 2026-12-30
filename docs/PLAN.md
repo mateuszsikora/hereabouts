@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, the [README](../README.md) says how to start it on two servers, and [running.md](running.md) has more about running it. Merging the pull request that a workflow opens for a version publishes that image and drafts a release on GitHub, and publishing the draft finishes it (§5.5). A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Scenarios with containers check the finished image as several servers (§5.4). Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, the [README](../README.md) says how to start it on two servers, and [running.md](running.md) has more about running it. Merging the pull request that a workflow opens for a version publishes that image and drafts a release on GitHub, and publishing the draft finishes it (§5.5). A demo with a simulated network runs in the browser alone, without Docker; when the repository is public, CI publishes it from `main` to GitHub Pages (§5.2). Scenarios with containers check the finished image as several servers (§5.4). Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -26,8 +26,8 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Publishing the tested images, and releases on GitHub | #15 | exists |
 | Release of version 0.1.0 | #37 | exists |
 | Releases without manual steps | #40 | exists |
-| Public repository | #16 | planned |
-| Demo with a simulated network | #30 | exists; publishing waits for #16 |
+| Public repository: `SECURITY.md`, the form for bugs, contributing from a fork | #16 | exists; the rest of #16 is settings on GitHub |
+| Demo with a simulated network | #30 | exists |
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
 | Highlands with search, station filters and stale and offline notices for test data | none | exists |
 | Design Archipelago with its map, settings for theme and design | none | exists |
@@ -79,7 +79,7 @@ The files of #3 to #13, #15, #17, #30 and #40 exist, the rest is planned. A dire
 
 ### 3.2 Files of the repository
 
-These exist: `docs/`, with the introductions of releases in `docs/releases/`, `scripts/` with its tests, `.githooks/`, `.github/` with the CI and the three workflows of a release, `.claude/` and `.agents/`, `AGENTS.md`, `CONTRIBUTING.md`. What each document is for is in the table of `AGENTS.md`.
+These exist: `docs/`, with the introductions of releases in `docs/releases/`, `scripts/` with its tests, `.githooks/`, `.github/` with the CI, the three workflows of a release and the form for bugs, `.claude/` and `.agents/`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`. What each document is for is in the table of `AGENTS.md`.
 
 ## 4. Structure of the program
 
@@ -140,7 +140,7 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 
 The workflow `.github/workflows/checks.yml` runs every command of the table above except `check-private.sh` and `record.sh`. `ci.yml` calls it on pull requests and on pushes to `main`, and `release.yml` for a release (§5.5). No job in it may ask for more permissions than reading, because GitHub then refuses every workflow that calls it without giving them. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. `state-test.sh` and the scenarios run only for amd64, because they need an image for the processor of the machine. `publish-test.sh` runs once, next to them. The scenarios have 10 minutes, and three of them run at the same time. The logs of the containers of one that fails are kept with the run, and after 8 minutes the runner gives up by itself, so that there are logs then too.
 
-On `main`, `ci.yml` then publishes the demo to GitHub Pages, in a job of its own that is the only one with the permissions for it. While the repository is private, that job is skipped, because Pages does not work there. After #16 the maintainer switches Pages on, with GitHub Actions as the source, and the next push to `main` publishes.
+On `main`, `ci.yml` then publishes the demo to GitHub Pages, in a job of its own that is the only one with the permissions for it. It needs a public repository, otherwise it is skipped, and Pages switched on with "GitHub Actions" as the source, otherwise it fails. `ci.yml` can also be started by hand. On `main` that publishes the demo without a push.
 
 ### 5.3 Old processors
 

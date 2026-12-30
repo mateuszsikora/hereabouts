@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # On `main` this publishes the demo without a push (PLAN §5.2).
+  workflow_dispatch:
 
 permissions:
   contents: read

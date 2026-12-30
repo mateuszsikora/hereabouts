@@ -35,21 +35,6 @@ You need this only to run a change of your own. Otherwise Docker downloads the i
 
 If your servers have different processors, build and copy for one kind first and then for the other. Both images have the same name, so the second build takes the place of the first on your computer.
 
-## Log in to download
-
-While the repository is private, its images are private too, and Docker has to log in, once on every server:
-
-1. On GitHub, open Settings, Developer settings, Personal access tokens, **Tokens (classic)**, and generate a token with the scope `read:packages` and nothing else. The registry does not take the fine-grained ones. The account needs access to the repository.
-2. On the server, with your GitHub name. Paste the token when Docker asks for the password:
-
-   ```sh
-   docker login ghcr.io --username someone
-   ```
-
-- Log in as the user who downloads. If you write `sudo docker`, write `sudo docker login` too.
-- Docker keeps the token, usually readable in `~/.docker/config.json`. So use a token that can do nothing else, and delete it on GitHub when you do not need it any more.
-- When the token has expired, only downloads fail. A dashboard that runs goes on, also after a restart.
-
 ## The container
 
 [The quick start](../README.md#quick-start) has the command and the Compose file. About them:

@@ -1,0 +1,60 @@
+name: Bug
+description: Something does not work as the documents say
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public, and earlier versions of it stay visible after an edit.** So remove private names before you send it: the names and addresses of your servers and services, IP addresses, domains and user names. Write `server-a`, `gallery.example.lan` or `192.0.2.10` instead, always the same one for the same thing.
+
+        Many problems have an answer in [When something does not work](https://github.com/mateuszsikora/hereabouts#when-something-does-not-work). Report a security problem [privately](https://github.com/mateuszsikora/hereabouts/security/policy), not here.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The first line of `docker logs hereabouts` after a start, and of the output of `debug` below.
+      placeholder: hereabouts 0.1.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: What did you do, what did you see, and what did you expect instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: debug
+    attributes:
+      label: Output of debug
+      description: |
+        The output of `docker exec hereabouts /hereabouts debug`, on the server with the problem. **It has the names and addresses of all your servers. Replace them.** If the command fails, paste what it says.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The lines of `docker logs --timestamps hereabouts` around the problem. They have names and addresses too.
+      render: text
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: How it runs
+      description: |
+        Your `docker run` command or the Compose file of the dashboard, the version of Docker and of nginx-proxy, and the processor (`docker version --format '{{.Server.Arch}}'`). For a problem with the page, also the browser.
+
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private names
+      options:
+        - label: I have read everything above once more, and there are no real names, addresses or domains in it.
+          required: true
