@@ -674,7 +674,7 @@ It asks through the control socket (§8.7) and is not available over the network
 - It exposes exactly one port, 8080, so that nginx-proxy finds it without `VIRTUAL_PORT`.
 - It has the label `hereabouts.dashboard=true` (§2.1) and the usual `org.opencontainers.image.*` labels.
 - Its health check runs `hereabouts healthcheck` (§8.8).
-- It is published as `ghcr.io/mateuszsikora/hereabouts`, for both architectures under one name. A release such as 0.1.0 has the tags `0.1.0`, `0.1` and `latest`. `0.1` is the highest release of its line and `latest` the highest of all, so a correction of an older line moves the first and not the second. A pre-release has only the tag with its full version, such as `0.1.0-rc.1`.
+- It is published as `ghcr.io/mateuszsikora/hereabouts`, for both architectures under one name. A release such as 0.1.0 has the tags `0.1.0`, `0.1` and `latest`. `0.1` is the highest release of its line and `latest` the highest of all, so a correction of an older line moves the first and not the second. A pre-release has only the tag with its full version, such as `0.1.0-rc.1`. The tag with the full version is there before the release is published, so that the image can be tried. The other tags move when it is published.
 - The tag with the full version, the label `org.opencontainers.image.version`, the log (§9.1) and `debug` (§8.8) all say the same version.
 
 ### 9.3 Root and the Docker socket

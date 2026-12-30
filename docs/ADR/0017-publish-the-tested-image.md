@@ -1,6 +1,6 @@
 # 0017: Publish the tested image, under the version that the program has
 
-Status: accepted, 2026-12-30
+Status: accepted, 2026-12-30. [ADR 0018](0018-release-by-merging-and-publishing-a-draft.md) replaces what it says about the signed tag, about the introduction that a release has to have, and about when the tags of the image move.
 
 ## Problem
 

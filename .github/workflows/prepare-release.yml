@@ -1,0 +1,87 @@
+# The first step of a release: opens the pull request that sets the version (PLAN §5.5). Merging that one
+# releases it. How to make a release is in CONTRIBUTING.md.
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The next version, such as 0.2.0, or 0.2.0-rc.1 for a pre-release
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# Two runs could replace the branch of each other.
+concurrency: prepare-release
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  # In a job of its own, because it runs the newest Docker, whatever that is, with all rights on the machine. So
+  # it can change nothing in the repository or in the cache of other workflows, and the next job takes over only
+  # answers from it.
+  record:
+    name: record the answers of Docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    cache-mode: none
+    outputs:
+      testdata: ${{ steps.check.outputs.testdata }}
+    steps:
+      # Not the commit of the run: when it is repeated later, `main` can have another version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: may this be the next version?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/prepare-release.py check "$VERSION" >>"$GITHUB_OUTPUT"
+
+      - name: record
+        run: docker/testdata/record.sh
+
+      - name: keep the answers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: answers
+          # Without the scripts, which would lose the right to be executed.
+          path: |
+            docker/testdata/*.json
+            docker/testdata/README.md
+          if-no-files-found: error
+          # Otherwise a repeated run fails here.
+          overwrite: true
+
+  pull-request:
+    name: open the pull request
+    needs: record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      # To approve the runs that GitHub holds back.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: the recorded answers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: answers
+          path: docker/testdata
+
+      - name: open the pull request and start its checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTDATA: ${{ needs.record.outputs.testdata }}
+        run: scripts/prepare-release.py open "$VERSION" "$TESTDATA"

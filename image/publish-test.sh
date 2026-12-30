@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tests `image/publish.sh` with two tiny images and a registry of its own in place of ghcr.io (PLAN §5.5).
+# Tests `image/publish.sh` and `image/move-tags.sh` with two tiny images and a registry of its own in place of
+# ghcr.io (PLAN §5.5).
 #
 # usage: image/publish-test.sh
 #
-# Like that script it needs an engine on this machine itself, not the one of Docker Desktop.
+# Like the first one it needs an engine on this machine itself, not the one of Docker Desktop.
 set -euo pipefail
 
 name="hereabouts-publish-$$"
@@ -28,11 +29,11 @@ raw() {
   docker buildx imagetools inspect --raw "$target$1"
 }
 
-# refused TEXT ARGUMENT...: the script has to fail and to say this.
+# refused TEXT COMMAND...: the command has to fail and to say this.
 refused() {
   local text="$1" said
   shift
-  if said="$(image/publish.sh "$@" 2>&1)"; then failed "accepted: $*"; fi
+  if said="$("$@" 2>&1)"; then failed "accepted: $*"; fi
   [[ $said == *"$text"* ]] || failed "$* should have said \"$text\", but said: $said"
 }
 
@@ -71,24 +72,38 @@ for _ in {1..30}; do
   sleep 1
 done
 
-refused "is linux/amd64 1.2.3, not linux/amd64 1.2.4" "$name" "$target" 1.2.4 latest
-refused "is linux/arm64 1.2.3, not linux/amd64 1.2.3" "$name-swapped" "$target" 1.2.3 latest
-refused "is linux/amd64 1.2.3, not linux/arm64 1.2.3" "$name-twice" "$target" 1.2.3 latest
+refused "is linux/amd64 1.2.3, not linux/amd64 1.2.4" image/publish.sh "$name" "$target" 1.2.4
+refused "is linux/arm64 1.2.3, not linux/amd64 1.2.3" image/publish.sh "$name-swapped" "$target" 1.2.3
+refused "is linux/amd64 1.2.3, not linux/arm64 1.2.3" image/publish.sh "$name-twice" "$target" 1.2.3
+refused "is linux/amd64 1.2.3, not linux/arm64 1.2.3" image/publish.sh --rehearsal "$name-twice" 1.2.3
 # Nobody listens there. That is not the same as a version that is not published.
-refused "cannot see whether 1.2.3 is published already" "$name" 127.0.0.1:9/someone/hereabouts 1.2.3
-if tags >/dev/null 2>&1; then failed "something was published although the images are wrong"; fi
+refused "cannot see whether 1.2.3 is published already" image/publish.sh "$name" 127.0.0.1:9/someone/hereabouts 1.2.3
+refused "$target:1.2.3: not found" image/move-tags.sh "$target" 1.2.3 latest
+said="$(image/publish.sh --rehearsal "$name" 1.2.3)"
+[[ $said == *"rehearsal: 1.2.3 would be sha256:"* ]] || failed "the rehearsal said: $said"
+if tags >/dev/null 2>&1; then failed "something was published by a rehearsal or although the images are wrong"; fi
 
-# As if the first run broke off after the first tag.
 image/publish.sh "$name" "$target" 1.2.3
 whole="$(raw :1.2.3)"
-refused "1.2.3 is published already, with other images" "$name-other" "$target" 1.2.3 1.2 latest
+refused "1.2.3 is published already, with other images" image/publish.sh "$name-other" "$target" 1.2.3
 found="$(tags)"
 [[ $found == *'"tags":["1.2.3"]'* && $(raw :1.2.3) == "$whole" ]] || failed "a refused image changed something: $found"
 
-image/publish.sh "$name" "$target" 1.2.3 1.2 latest
+# As if the first run broke off after publishing.
+image/publish.sh "$name" "$target" 1.2.3
+found="$(tags)"
+[[ $found == *'"tags":["1.2.3"]'* && $(raw :1.2.3) == "$whole" ]] || failed "repeating it changed something: $found"
+
+# `latest` leads to another image until it is moved.
+docker tag "$name-other:amd64" "$target:latest"
+docker push --quiet "$target:latest"
+docker rmi "$target:latest" >/dev/null
+# As if the first run broke off between the two tags.
+image/move-tags.sh "$target" 1.2.3 1.2
+image/move-tags.sh "$target" 1.2.3 1.2 latest
 found="$(tags)"
 [[ $found == *'"tags":["1.2","1.2.3","latest"]'* ]] || failed "the tags are $found"
-[[ $(raw :1.2.3) == "$whole" ]] || failed "repeating it changed the published image"
+[[ $(raw :1.2.3) == "$whole" ]] || failed "moving the other tags changed the published image"
 [[ $(raw :1.2) == "$whole" && $(raw :latest) == "$whole" ]] || failed "the tags lead to different images"
 
 # What arrives has the layers of the images that were given.
@@ -105,4 +120,4 @@ done
 left="$(docker ps --all --quiet --filter "name=hereabouts-registry-"; docker images --format '{{.Repository}}' |
   grep '^127\.0\.0\.1:[0-9]*/hereabouts$' || true)"
 [[ -z $left ]] || failed "the script left something behind: $left"
-echo "publish-test: both images arrived, under three tags"
+echo "publish-test: both images arrived, and all three tags lead to them"

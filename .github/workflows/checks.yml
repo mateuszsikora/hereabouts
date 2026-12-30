@@ -78,8 +78,9 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests
 
       # GitHub Pages works only for a public repository, so before that nothing is published.
+      # A release leaves the demo to the run of CI for the same commit.
       - name: keep the demo for publishing
-        if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.private }}
+        if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.private && !inputs.keep-images }}
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: demo/site

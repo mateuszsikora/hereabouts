@@ -11,16 +11,15 @@ The containers are invented: `gallery` and `database` from `compose.yaml`, and `
 
 ## Recording them again
 
-**Before every release**, because paths without a version return the newest shape of the API:
+Every release does it, because paths without a version return the newest shape of the API: the workflow "Prepare release" runs this script, and the changes are in the pull request that it opens. By hand, the same:
 
 ```sh
 docker/testdata/record.sh
 ```
 
-It needs Docker and Python 3. It starts the newest Docker Engine in a privileged container of its own, `hereabouts-fixture-engine`, creates the containers in there, writes the files, and removes the engine again. The containers of your machine are not touched and cannot get into the answers. The images `docker:dind` and, inside the engine, `busybox:stable` are downloaded; `docker rmi docker:dind` removes the first one.
+It needs Docker and Python 3. It starts the newest Docker Engine in a privileged container of its own, `hereabouts-fixture-engine`, creates the containers in there, writes the files, and removes the engine again. It also writes the version of that engine and the date into this file. The containers of your machine are not touched and cannot get into the answers. The images `docker:dind` and, inside the engine, `busybox:stable` are downloaded; `docker rmi docker:dind` removes the first one.
 
-Then:
+## What to look at
 
-1. Read every file in full before you commit it. An answer has host names, paths, IDs and addresses in it. The containers have no network, so there should be no address at all.
-2. Write the new version and the date into this file. The script prints the version.
-3. Run `blood test`.
+- **The shape.** IDs, times and names that Docker makes up change every time. Look at fields that are new, gone or of another type. `blood test` says whether the program can still read the answers. In the pull request of a release, CI runs it.
+- **Private data**, when you recorded by hand: an answer has host names, paths, IDs and addresses in it, so read every file in full before you commit it. The containers have no network, so there should be no address at all. A recording from the workflow was made on a machine of GitHub, which has nothing private of ours.
