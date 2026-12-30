@@ -392,8 +392,8 @@ def other_protocol(net):
 
 
 # Every line that a server without problems may log.
-GOOD_LINES = re.compile(r"hereabouts \d+\.\d+\.\d+|WARNING: THIS IS A TEST\. .*|listening on port 8080|services found: \d+"
-                        r"|exchanges lists with (?P<reached>\S+)")
+GOOD_LINES = re.compile(r"hereabouts \d+\.\d+\.\d+(?:-rc\.\d+)?|WARNING: THIS IS A TEST\. .*|listening on port 8080"
+                        r"|services found: \d+|exchanges lists with (?P<reached>\S+)")
 UNREACHABLE = re.compile(r"cannot send to (?P<address>\S+): unreachable: .*")
 
 
