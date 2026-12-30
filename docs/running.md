@@ -4,7 +4,7 @@ What the [README](../README.md) has no room for. The quick start and the most co
 
 ## Build the image
 
-You need this until version 0.1.0 is released, or to run a change of your own. Otherwise Docker downloads the image. Build it on one computer, under the name that the quick start uses, and copy it to the servers. The computer needs Git, Docker with buildx, and SSH to every server, with a user there who may use Docker. Its processor has to be newer than the ones that the finished program runs on: an Apple Silicon Mac, a Raspberry Pi 5, or Intel and AMD with AVX2. A Raspberry Pi 4 cannot build the image, only run it.
+You need this only to run a change of your own. Otherwise Docker downloads the image. Build it on one computer, under the name that the quick start uses, and copy it to the servers. The computer needs Git, Docker with buildx, and SSH to every server, with a user there who may use Docker. Its processor has to be newer than the ones that the finished program runs on: an Apple Silicon Mac, a Raspberry Pi 5, or Intel and AMD with AVX2. A Raspberry Pi 4 cannot build the image, only run it.
 
 1. Ask each server for its processor:
 
@@ -14,15 +14,20 @@ You need this until version 0.1.0 is released, or to run a change of your own. O
 
    There are images for `arm64`, such as a Raspberry Pi 4 with a 64-bit system, and for `amd64`, which is Intel and AMD. There is none for 32-bit ARM.
 
-2. Build. For `amd64`, write `linux/amd64`. The first time takes some minutes:
+2. Get the code, and make your change in it:
 
    ```sh
    git clone https://github.com/mateuszsikora/hereabouts.git
    cd hereabouts
+   ```
+
+3. Build. For `amd64`, write `linux/amd64`. The first time takes some minutes:
+
+   ```sh
    docker buildx build -f image/Dockerfile --platform linux/arm64 -t ghcr.io/mateuszsikora/hereabouts --load .
    ```
 
-3. Copy it to every server with that processor:
+4. Copy it to every server with that processor:
 
    ```sh
    docker save ghcr.io/mateuszsikora/hereabouts | ssh server-a docker load
@@ -101,7 +106,7 @@ docker compose pull
 docker compose up -d
 ```
 
-For another tag, change it in your command or in the file. An image that you built yourself is not downloaded: run `git pull`, [build and copy it](#build-the-image) again, and create the container again without the `pull`.
+For another tag, change it in your command or in the file. The image that Docker downloads does not have a change of your own. To keep one, merge the new version into it with Git, [build and copy the image](#build-the-image) again, and create the container again without the `pull`, which would put the release in its place.
 
 - The ID and the addresses are in the volume and stay ([What it keeps](#what-it-keeps)), so for the others it is still the same server. Without a volume it becomes a new one.
 - To go back, use the tag of the older version. When the file in the volume has a format that the older version does not know, that one does not start and says so. It leaves the file as it is, so the newer version works again.

@@ -24,7 +24,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Scenarios with containers | #13 | exists |
 | README and quick start | #14 | exists |
 | Publishing images and releases with a tag | #15 | exists |
-| Release of version 0.1.0 | #37 | planned |
+| Release of version 0.1.0 | #37 | exists |
 | Public repository | #16 | planned |
 | Demo with a simulated network | #30 | exists; publishing waits for #16 |
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |

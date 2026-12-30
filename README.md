@@ -12,8 +12,6 @@ You run [nginx-proxy](https://github.com/nginx-proxy/nginx-proxy) on one or more
 
 ## Quick start
 
-> **Until version 0.1.0 is released, the commands below find no image to download.** [Build it and copy it to your servers](docs/running.md#build-the-image) first; that needs Git, Docker and SSH. The commands are then the same as after the release.
->
 > While the repository is private, its images are too. To download one, [log in](docs/running.md#log-in-to-download) on each server first.
 
 The two servers here are `server-a` and `server-b`. Each dashboard gets a name of its own, here `dashboard.server-a.example.lan` and `dashboard.server-b.example.lan`. Replace them with names that lead to your servers, in the same way as the names of your other services.
