@@ -1,41 +1,43 @@
 # Running hereabouts
 
-How to run the image on one server. What the dashboard does with the variables and labels is in [spec.md](spec.md), sections 2 and 8.
+What the [README](../README.md) has no room for. The quick start and the most common problems are there; what the dashboard does with the variables and labels is in [spec.md](spec.md), sections 2 and 8.
 
 ## Build the image
 
-There is no published image yet (#15). Build one from the root of the repository:
+There is no published image yet (#15). Build it on one computer, under the name that the quick start uses, and copy it to the servers. The computer needs Git, Docker with buildx, and SSH to every server, with a user there who may use Docker. Its processor has to be newer than the ones that the finished program runs on: an Apple Silicon Mac, a Raspberry Pi 5, or Intel and AMD with AVX2. A Raspberry Pi 4 cannot build the image, only run it.
 
-```sh
-docker buildx build -f image/Dockerfile --platform linux/arm64 -t hereabouts --load .
-```
+1. Ask each server for its processor:
 
-`linux/arm64` is for 64-bit ARM, such as a Raspberry Pi 4 with a 64-bit system, and `linux/amd64` for Intel and AMD. There is no image for 32-bit ARM. The build does not run on a Raspberry Pi 4 itself, nor on an amd64 machine without AVX2, because the compiler needs a newer processor than the finished program. Build on another machine and copy the image over:
+   ```sh
+   docker version --format '{{.Server.Arch}}'
+   ```
 
-```sh
-docker save hereabouts | ssh server-a docker load
-```
+   There are images for `arm64`, such as a Raspberry Pi 4 with a 64-bit system, and for `amd64`, which is Intel and AMD. There is none for 32-bit ARM.
 
-## Start it
+2. Build. For `amd64`, write `linux/amd64`. The first time takes some minutes:
 
-nginx-proxy has to run already, on a Docker network that the dashboard joins too. Here the network is called `proxy`:
+   ```sh
+   git clone https://github.com/mateuszsikora/hereabouts.git
+   cd hereabouts
+   docker buildx build -f image/Dockerfile --platform linux/arm64 -t ghcr.io/mateuszsikora/hereabouts --load .
+   ```
 
-```sh
-docker run --detach --name hereabouts --restart unless-stopped \
-  --network proxy \
-  -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  -v hereabouts:/data \
-  -e VIRTUAL_HOST=dashboard.server-a.example.lan \
-  hereabouts
-```
+3. Copy it to every server with that processor:
 
+   ```sh
+   docker save ghcr.io/mateuszsikora/hereabouts | ssh server-a docker load
+   ```
+
+If your servers have different processors, build and copy for one kind first and then for the other. Both images have the same name, so the second build takes the place of the first on your computer.
+
+## The container
+
+[The quick start](../README.md#quick-start) has the command and the Compose file. About them:
+
+- The dashboard has to be in a network that nginx-proxy is in too. When nginx-proxy uses the network of the machine, `host`, the dashboard belongs in `bridge`. No port has to be published.
 - `VIRTUAL_HOST` is the address of the dashboard, and the name has to lead to this server, like the names of your other services. It needs a name of its own, without a `VIRTUAL_PATH`.
 - `VIRTUAL_PORT` is not needed: the image exposes one port, 8080.
-- The other variables, such as `SERVER_NAME` and `DEFAULT_SCHEME`, are in the table of spec §8.1.
-
-Open the address. The page shows the services of every server that the dashboard knows, at first only of this one: the containers with a `VIRTUAL_HOST` or `VIRTUAL_HOST_MULTIPORTS`, except the dashboard itself and those with the label `hereabouts.hide=true` (spec §2.1). A container whose `VIRTUAL_HOST_MULTIPORTS` cannot be read is missing too, and the log names it.
-
-When the page does not come, `docker logs hereabouts` says what is wrong with the configuration.
+- When the configuration is wrong, the program stops at once, and `docker logs hereabouts` says what to change.
 
 ## Health
 
@@ -55,18 +57,51 @@ The dashboard keeps its ID and the addresses of other dashboards in `/data/state
 
 ## Connect it to other dashboards
 
-Type the address of another dashboard into the form below the list. It is asked at once, the page says what came of it, and an address that works is kept in `/data/state.json`. The form needs the `Origin` header of the browser, so nothing in front of the dashboard may set `Referrer-Policy: no-referrer`.
+The form at the end of the page asks the typed address at once and says what came of it. An address that works is kept in `/data/state.json`. The form needs the `Origin` header of the browser, so nothing in front of the dashboard may set `Referrer-Policy: no-referrer`.
 
-Instead of the form, or in addition to it, `PEERS` has the addresses of other dashboards, separated by commas:
+`PEERS` has the addresses of other dashboards, separated by commas:
 
 ```sh
 -e PEERS=http://dashboard.server-b.example.lan,http://dashboard.server-c.example.lan
 ```
 
-- One address is enough. The dashboards tell each other about the rest, and it is also enough when only one of two servers knows the address of the other.
 - The same `PEERS` may be used on all servers. A dashboard recognises its own address and skips it.
-- The names have to be known inside the container. `.local` names do not work, and sometimes the container needs `--dns`.
+- Behind nginx-proxy the address is a name, not an IP address: nginx-proxy finds the dashboard by the name.
 - The log has a line when a dashboard answers for the first time, when it stops and when it comes back.
+
+## Names in the container
+
+A dashboard looks up the names of the others inside its container. That can fail although the same name works in your browser or in a shell on the server. This asks from inside, with the network and the DNS settings of the running dashboard:
+
+```sh
+docker run --rm --network container:hereabouts alpine wget -qO- http://dashboard.server-a.example.lan/healthz
+```
+
+Run it on the server that cannot find the other one, with the address of the other one. It prints `ok` when everything is right, and `bad address` when the name is not found. Then:
+
+- Compare the name with the `VIRTUAL_HOST` of the other dashboard. A typing mistake looks the same.
+- Names that end in `.local` do not work. They come from Bonjour, which containers do not have.
+- Do not count on `/etc/hosts` of the server. Containers usually do not see it.
+- Find the DNS server that knows the name. That is where you have set up the names of your services, often the router or a Pi-hole. Try its address, here `192.0.2.53`, before you change anything:
+
+  ```sh
+  docker run --rm --dns 192.0.2.53 alpine wget -qO- http://dashboard.server-a.example.lan/healthz
+  ```
+
+  If this prints `ok`, create the container of the dashboard again with `--dns` and that address, or in Compose with this in the service:
+
+  ```yaml
+      dns: 192.0.2.53
+  ```
+
+- Or give the container the name itself, with the IP address of the other server: `--add-host dashboard.server-a.example.lan:192.0.2.10`, or in Compose:
+
+  ```yaml
+      extra_hosts:
+        - dashboard.server-a.example.lan:192.0.2.10
+  ```
+
+- Some DNS servers have an IPv4 address for a name, but answer that the name does not exist when they are asked for an IPv6 address. Then the dashboard does not find it, and neither do other programs that use musl, such as those of Alpine. dnsmasq does this when it has both `local=/example.lan/` and `address=/server-a.example.lan/192.0.2.10`. `host-record=dashboard.server-a.example.lan,192.0.2.10` instead of `address=` helps, and so does `--add-host`.
 
 ## Forget an address
 
@@ -74,7 +109,7 @@ Instead of the form, or in addition to it, `PEERS` has the addresses of other da
 docker exec hereabouts /hereabouts forget dashboard.server-b.example.lan
 ```
 
-This removes the address of another dashboard that was added in the page. For an address from `PEERS`, change `PEERS` instead. One that came from another server disappears by itself, 7 days after that server was last heard of.
+This removes the address of another dashboard that was added in the page. For an address from `PEERS`, change `PEERS` instead. One that came from another server disappears by itself, 7 days after that server was last heard of. A dashboard that was added in the page is usually known in that way too. Then the answer has a second line, "was learned from another server", and the server stays on the list as long as its dashboard runs. For an address that was never added in the page, `forget` changes nothing and says where the address comes from, or that it is "not an address that was added here".
 
 ## What it knows about other servers
 
@@ -82,7 +117,13 @@ This removes the address of another dashboard that was added in the page. For an
 docker exec hereabouts /hereabouts debug
 ```
 
-This prints the ID and the address of the dashboard, every server it has heard of, and every address it sends to with the last outcome. An address is "not tried yet" when the dashboard has a better one for the same server.
+This prints the ID and the address of the dashboard, every server it has heard of, and every address it sends to with the last outcome.
+
+- `last rise` is when the last news from that server came, directly or through another one. Without any for 15 minutes a server is `stale`, and after an hour `dead`, which the page calls offline.
+- `bytes` is the size of what that server says about itself. Above 64 KiB, services are left out for the others.
+- `from` says how the dashboard got an address: `PEERS`, `manual` for one that was added in the page, `learned` for one that came from another server.
+- An address is `not tried yet` when the dashboard has a better one for the same server.
+- Times are in UTC. The lines of the log have no time; `docker logs --timestamps hereabouts` adds it. The log keeps old lines, so for the present state look at `debug`.
 
 The same list as other dashboards get it, from any machine in the network:
 
