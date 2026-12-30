@@ -1,6 +1,6 @@
 [
     {
-        "Id": "e04d5a1ef0af8cb50f3c4bdb4a7e1b5ca38a860a61ad3c348d174214423f2701",
+        "Id": "db411b8cebf4ac80606eaf92fe83b763961da8ff1548dbbbf2985ce0e431035e",
         "Names": [
             "/wiki"
         ],
@@ -26,7 +26,7 @@
             }
         },
         "Command": "true",
-        "Created": 1798488558,
+        "Created": 1798591356,
         "Ports": [],
         "Labels": {},
         "State": "exited",
@@ -46,7 +46,7 @@
                     "Aliases": null,
                     "DriverOpts": null,
                     "GwPriority": 0,
-                    "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
+                    "NetworkID": "4cf6c02b94d42686181660767295ebfc9052dfbefc1616693e4509d2542bbaea",
                     "EndpointID": "",
                     "Gateway": "",
                     "IPAddress": "",
@@ -62,7 +62,7 @@
         "Mounts": []
     },
     {
-        "Id": "a3cf39ebbef9d9cad0643d29549a5b822170caeeb6615b88ec3bdc342a98a07c",
+        "Id": "8f49bed104d90f410e5bacde421662e3dc827044cc0bb18a3ac4ae9c23eb9c57",
         "Names": [
             "/photos-database-1"
         ],
@@ -88,7 +88,7 @@
             }
         },
         "Command": "sleep 3600",
-        "Created": 1798488556,
+        "Created": 1798591352,
         "Ports": [],
         "Labels": {
             "com.docker.compose.config-hash": "e642368243264ba01e22b1b376061f126fd5e2b2020c4458118ceb7211e15d89",
@@ -103,7 +103,7 @@
             "com.docker.compose.version": "5.8.1"
         },
         "State": "running",
-        "Status": "Up 1 second",
+        "Status": "Up 3 seconds",
         "HostConfig": {
             "NetworkMode": "none"
         },
@@ -119,8 +119,8 @@
                     "Aliases": null,
                     "DriverOpts": null,
                     "GwPriority": 0,
-                    "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
-                    "EndpointID": "8ee0b2a956d8037a36013ad92bf4c440115b35c1d00dd2b650d37df773312b1b",
+                    "NetworkID": "4cf6c02b94d42686181660767295ebfc9052dfbefc1616693e4509d2542bbaea",
+                    "EndpointID": "1629b5d861dae6db25d8b0825c1402e0f13fea9b4352d68834b84d7bb6c1e27b",
                     "Gateway": "",
                     "IPAddress": "",
                     "MacAddress": "",
@@ -135,7 +135,7 @@
         "Mounts": []
     },
     {
-        "Id": "3eefe999bc4ee2ffeb924ab3879ce5dc5e5c743ac52131dd414bdda1ffbd3860",
+        "Id": "de754bbcfd2a0f1d5258e05eadcd026eb6b565da27a6687f1ea535382a61ec2e",
         "Names": [
             "/photos-gallery-1"
         ],
@@ -161,7 +161,7 @@
             }
         },
         "Command": "sleep 3600",
-        "Created": 1798488556,
+        "Created": 1798591352,
         "Ports": [],
         "Labels": {
             "com.docker.compose.config-hash": "b74f042c6f1ce95bf095e08e0016217a9be62b3ca771f87831b39d35c90a2820",
@@ -176,7 +176,7 @@
             "com.docker.compose.version": "5.8.1"
         },
         "State": "running",
-        "Status": "Up 1 second (healthy)",
+        "Status": "Up 4 seconds (healthy)",
         "HostConfig": {
             "NetworkMode": "none"
         },
@@ -192,8 +192,8 @@
                     "Aliases": null,
                     "DriverOpts": null,
                     "GwPriority": 0,
-                    "NetworkID": "fc9b0415ca6c6cc3f7e6bea6327085695cd6815ed94b59ebbb2e48a908875f52",
-                    "EndpointID": "a4a9e845e83da442e8c550fe3ead4d0768681e3ed8e72474b907dd1e8f904094",
+                    "NetworkID": "4cf6c02b94d42686181660767295ebfc9052dfbefc1616693e4509d2542bbaea",
+                    "EndpointID": "97c905566026596cd88ddc3ee34750007af0bb0b1d4b7e212974fa6145d71d8c",
                     "Gateway": "",
                     "IPAddress": "",
                     "MacAddress": "",

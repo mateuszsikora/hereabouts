@@ -11,7 +11,7 @@ hereabouts is a dashboard for services behind nginx-proxy on a few servers in on
 | [README.md](README.md) | for people who use the program: quick start, settings, problems, security |
 | [docs/running.md](docs/running.md) | more about running it: building the image, names, the file on disk, and what access to Docker means |
 | [docs/ADR/](docs/ADR/) | one decision per file, with the rejected alternatives |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | source of truth for branches, commits, pull requests, labels and setup |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | source of truth for branches, commits, pull requests, labels, releases and setup |
 | [.claude/skills/create-pr/SKILL.md](.claude/skills/create-pr/SKILL.md) | how to open a pull request; use it for every one |
 
 ## Rules
@@ -41,6 +41,7 @@ When two issues contradict each other, or a rule turns out to be wrong or imposs
 | the targets `check` and `old` of `image/Dockerfile` (PLAN §5.1) | after a change in `image/`, or of the toolchain or a package |
 | `image/state-test.sh <image>` | after a change in `store/`, `control/` or the start of the program; it needs Docker and a new image |
 | `python3 e2e/run.py` | after a change in `exchange/`, `docker/`, `test_time.blood` or `e2e/`, or in when or where something is sent; it needs Docker and some minutes. `python3 e2e/run.py 5` runs one scenario ([e2e/README.md](e2e/README.md)) |
+| `image/publish-test.sh` | after a change in `image/publish.sh`; it needs Docker on Linux, or the command in `CONTRIBUTING.md` |
 | `scripts/check-private.sh` | before a commit: files of the working tree |
 | `scripts/check-private.sh --stdin` | before a title, a description or a comment goes to GitHub |
 

@@ -6,7 +6,7 @@ How the program is built, how it is checked, in which order, and what already wo
 
 ## 1. What already works
 
-The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, the [README](../README.md) says how to start it on two servers, and [running.md](running.md) has more about running it. A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Scenarios with containers check the finished image as several servers (§5.4). Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
+The program checks its configuration, answers `GET /healthz` and stops cleanly on a signal. Its page shows the services of all servers that it knows, grouped by server, also those with `VIRTUAL_HOST_MULTIPORTS`, in Highlands by default or in Archipelago, refreshes itself, and has the JSON behind it at `GET /api/v1/servers`. A form on it adds the address of another dashboard. It follows Docker's events, so a change is on the page at once, and it keeps the settled list. It keeps its ID and the addresses it knows in `/data/state.json`, and `forget` removes one from the running program. Another dashboard can send its list to `POST /api/v1/exchange` and gets ours, with everything that this one knows. It sends its own list by itself, at once after a change and every 5 minutes otherwise, to the addresses in `PEERS`, to those added on the page and to every server that it learned about, so a chain of servers becomes a full mesh. `debug` shows what it knows and how the last request to every address ended. The image for amd64 and arm64 builds, the [README](../README.md) says how to start it on two servers, and [running.md](running.md) has more about running it. A signed tag publishes that image and a release on GitHub (§5.5). A demo with a simulated network runs in the browser alone, without Docker; it is built and tested, but published only after #16. Scenarios with containers check the finished image as several servers (§5.4). Everything else in this document is planned, except what is marked "exists". The pull request that finishes a part updates this table.
 
 | Part | Issue | State |
 |---|---|---|
@@ -23,7 +23,8 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 | Page of all servers, adding an address | #12 | exists |
 | Scenarios with containers | #13 | exists |
 | README and quick start | #14 | exists |
-| Published images | #15 | planned |
+| Publishing images and releases with a tag | #15 | exists |
+| Release of version 0.1.0 | #37 | planned |
 | Public repository | #16 | planned |
 | Demo with a simulated network | #30 | exists; publishing waits for #16 |
 | `VIRTUAL_HOST_MULTIPORTS` | #17 | exists |
@@ -49,7 +50,7 @@ The program checks its configuration, answers `GET /healthz` and stops cleanly o
 
 ### 3.1 Files of the program
 
-The files of #3 to #13, #17 and #30 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
+The files of #3 to #13, #15, #17 and #30 exist, the rest is planned. A directory is created by the issue that fills it, not earlier.
 
 | Path | Content | Issue |
 |---|---|---|
@@ -71,13 +72,13 @@ The files of #3 to #13, #17 and #30 exist, the rest is planned. A directory is c
 | `exchange/entry`, `exchange/registry` | `entry` reads one entry and its limits; `registry` merges, and says who is alive, which servers the page shows and what is passed on. `registry_tests` also has the scenarios with several servers | #9 |
 | `exchange/wire`, `exchange/network`, `exchange/server`, `exchange/client` | `wire` reads and writes messages and chooses what fits into one; `network` is the value behind the lock: the registry, the turn of every receiver and the last outcome of every address; `server` is the endpoint; `client` sends to one address, merges the answer and names the outcome | #10 |
 | `exchange/schedule`, `exchange/targets`, `exchange/sender` | `schedule` says when to send, and `targets` makes one list of addresses per server; `sender` takes the events, wakes the task in `main` and sends one round. `sender_tests` also has a network of several servers in simulated time | #11 |
-| `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, and `state-test.sh`, which tests the file, the subcommands and one message in containers. The tests of the instruction check are in `scripts/tests/` | #6, #8 |
+| `image/` | `Dockerfile` with its `.dockerignore`, `check-instructions.sh` with its list `allowed-instructions.txt`, `smoke-test.sh`, which starts and stops an image, `state-test.sh`, which tests the file, the subcommands and one message in containers, and `publish.sh`, which puts two finished images under one name and copies them to a registry, with its test `publish-test.sh`. The tests of the instruction check are in `scripts/tests/` | #6, #8, #15 |
 | `e2e/` | scenarios with containers: `run.py` is the command, `scenarios.py` has one function per scenario, `network.py` makes the servers and watches their pages, `helper.py` runs in small containers next to them. Its `README.md` says how to run them and has the variables that only they use | #13 |
 | `demo/` | the demo ([ADR 0014](ADR/0014-the-demo-runs-our-own-code-in-the-browser.md)), which is in neither the program nor the image. `scenario` has the invented servers and what happens to them, `lan` plays their network with the functions of the program, and `main` is the module that answers one request; `lan_tests` covers the first two. `build.mjs` makes the site, `backend.mjs` runs the module in the browser and in Node, `loader.mjs` puts the dashboard into `dashboard.html`, and `index.html` has the bar around it; `site_tests.mjs` covers the built site, the module and the loader | #30 |
 
 ### 3.2 Files of the repository
 
-These exist: `docs/`, `scripts/` with its tests, `.githooks/`, `.github/` with the CI, `.claude/` and `.agents/`, `AGENTS.md`, `CONTRIBUTING.md`. What each document is for is in the table of `AGENTS.md`.
+These exist: `docs/`, with the introduction of every release in `docs/releases/`, `scripts/` with its tests, `.githooks/`, `.github/` with the CI and the release, `.claude/` and `.agents/`, `AGENTS.md`, `CONTRIBUTING.md`. What each document is for is in the table of `AGENTS.md`.
 
 ## 4. Structure of the program
 
@@ -128,16 +129,17 @@ A trap, such as an index out of range or an overflow, ends the whole process wit
 | `node --test demo/*_tests.mjs` | the demo: every file that its pages name, the time of a refresh, the loader with a small page of its own. It builds the site itself | exists |
 | `docker buildx build -f image/Dockerfile --platform linux/<arch> .` | the image builds; `<arch>` is `amd64` or `arm64` | exists |
 | the same with `--target check` | no instruction that old processors lack (§5.3) | exists |
-| the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, answers, and stops with exit code 0 within 5 seconds | exists |
+| the same with `--target old --load -t <image>`, then `image/smoke-test.sh <image> --init` | the image becomes healthy on an emulated old processor, its log begins with the version of its label, it answers, and stops with exit code 0 within 5 seconds | exists |
 | `image/state-test.sh <image>` | the ID and the addresses last, `forget` works after a restart and after a kill, a message is answered and `debug` shows what it brought, and the checks at start (spec §8.6), in real containers; it needs an image for the processor of this machine | exists |
+| `image/publish-test.sh` | `image/publish.sh`, with two tiny images and a registry of its own; it needs Docker on Linux, not Docker Desktop | exists |
 | `python3 e2e/run.py` | the finished image in networks of several servers (§5.4); one number after it runs one scenario | exists |
 | `docker/testdata/record.sh` | nothing by itself: it records the answers of the newest Docker for the tests, before every release | exists |
 
 ### 5.2 CI
 
-One workflow, `.github/workflows/ci.yml`, runs every command of the table above except `check-private.sh` and `record.sh`, on pull requests and on pushes to `main`. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. `state-test.sh` and the scenarios run only for amd64, because they need an image for the processor of the machine. The scenarios have 10 minutes, and three of them run at the same time. The logs of the containers of one that fails are kept with the run, and after 8 minutes the runner gives up by itself, so that there are logs then too.
+The workflow `.github/workflows/checks.yml` runs every command of the table above except `check-private.sh` and `record.sh`. `ci.yml` calls it on pull requests and on pushes to `main`, and `release.yml` for a release (§5.5). No job in it may ask for more permissions than reading, because GitHub then refuses every workflow that calls it without giving them. The list of private terms is not there and must never be. The images are built and checked in a job of their own for each architecture, on an amd64 machine, so the arm64 one is cross-built. `state-test.sh` and the scenarios run only for amd64, because they need an image for the processor of the machine. `publish-test.sh` runs once, next to them. The scenarios have 10 minutes, and three of them run at the same time. The logs of the containers of one that fails are kept with the run, and after 8 minutes the runner gives up by itself, so that there are logs then too.
 
-On `main` the same workflow then publishes the demo to GitHub Pages, in a job of its own that is the only one with the permissions for it. While the repository is private, that job is skipped, because Pages does not work there. After #16 the maintainer switches Pages on, with GitHub Actions as the source, and the next push to `main` publishes.
+On `main`, `ci.yml` then publishes the demo to GitHub Pages, in a job of its own that is the only one with the permissions for it. While the repository is private, that job is skipped, because Pages does not work there. After #16 the maintainer switches Pages on, with GitHub Actions as the source, and the next push to `main` publishes.
 
 ### 5.3 Old processors
 
@@ -158,13 +160,28 @@ They do not cover:
 - **Both ways in which a server with a wrong clock learns its last time** (spec §3.4). The scenario does not force one of them. The program sends as soon as it starts, usually before it has published its first entry, and then only that way is used. The other one is left to the unit tests.
 - **A real network.** All servers share one machine and one clock. Packets are not lost or late, addresses do not move to another machine by DHCP, and names come from Docker, not from a router. A server that lost its power is a paused container, or one that was killed.
 - **IP addresses in `PEERS`**, and several addresses of one server beyond its own second name (spec §5.3).
-- **Different versions of hereabouts.** The other protocol is played by a small script, because there is only one version so far.
+- **Different versions of hereabouts.** The other protocol is played by a small script, because there is only one protocol so far.
 - **Many servers or large lists.** Three dashboards at most, with a few services each. Messages that do not fit are left to the unit tests (spec §4.4).
 - **arm64 in CI.** The scenarios run there on amd64. On an arm64 machine they run by hand.
 - **Old versions of Docker and nginx-proxy**, and Podman. nginx-proxy has one fixed version, Docker is the one of the machine.
 - **Docker that stops or restarts** below a running dashboard, and a proxy in front of its socket that refuses something (spec §2.7).
 - **The page in a browser.** They read `GET /api/v1/servers` and send the form themselves, so scripts and design are left to the tests of `web/`.
 - **The disk.** `image/state-test.sh` has the broken, full and mounted file (spec §8.6).
+
+### 5.5 Release
+
+A tag that begins with `v` starts `.github/workflows/release.yml`. How to make one is in [CONTRIBUTING.md](../CONTRIBUTING.md#releases), the reasons are in [ADR 0017](ADR/0017-publish-the-tested-image.md). Its jobs run one after the other, and each needs the one before:
+
+| Job | What it does | May write |
+|---|---|---|
+| `tag` | `scripts/release.py` refuses a tag that is not like `v0.1.0` or `v0.1.0-rc.1`, has another version than `package.blood`, has no introduction in `docs/releases/`, has no signature that GitHub verified, is not on `main`, or is released already | nothing |
+| `checks` | everything that CI checks (§5.2). Then it keeps the two tested images with the run | nothing |
+| `image` | `image/publish.sh` puts these two images under one name and copies them to `ghcr.io`, with the tags of spec §9.2. It refuses a version that is there already with other images | packages |
+| `release` | makes the release on GitHub: the introduction, then the list of pull requests that GitHub generates | contents |
+
+- The versions in `package.blood`, in `main.blood` and in the label are compared by `blood test`, the label with the log of the running image by `image/smoke-test.sh`, for both architectures, and the label with the tag by `image/publish.sh`.
+- `image` and `release` ask `scripts/release.py` again. When a job is repeated later and a higher version is out by then, `latest` stays where it is.
+- The tests of `scripts/release.py` play GitHub. `image/publish-test.sh` tries `image/publish.sh` with a registry of its own in place of `ghcr.io`. The workflow as a whole runs only for a real tag, so a change in it is tried with a pre-release.
 
 ## 6. Milestones
 
@@ -177,7 +194,7 @@ The milestones are the ones on GitHub.
 | M0: Foundation | #1, #2, #3 | language confirmed, documents, an empty program with CI |
 | M1: One server | #4, #5, #6, #7 | a usable dashboard for a single server |
 | M2: Many servers | #8, #9, #10, #11, #12, #13 | every dashboard shows the whole network, tested in real topologies |
-| M3: Release | #30, #14, #15, #16 | documented, published, public, with a demo |
+| M3: Release | #30, #14, #15, #37, #16 | documented, published, public, with a demo |
 | After v1 | #17 | `VIRTUAL_HOST_MULTIPORTS` |
 
 #9 depends only on `address.blood` and can be written in parallel with #4 to #8.
